@@ -1,3 +1,4 @@
+mod compare;
 mod criterion;
 mod report;
 mod results;
@@ -7,11 +8,16 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: gpui-benchkit report [--target DIR] [--log FILE] [--out FILE] [--allow-mixed] [--no-git]
+       gpui-benchkit compare BASE NEW [--threshold PCT=5] [--noise-floor-ms MS=0.05] [--gpu] [--force]
 
   --allow-mixed  accept side files from different runs; per-scenario staleness is still
-                 checked, but old criterion data newer than its own side file is reported as is";
+                 checked, but old criterion data newer than its own side file is reported as is
+  compare exit codes: 0 no regression, 1 regression, 2 refused or invalid input";
 
-fn parse_report_args(args: impl Iterator<Item = String>) -> Result<report::Options, String> {
+/// `None` means help was requested.
+fn parse_report_args(
+    args: impl Iterator<Item = String>,
+) -> Result<Option<report::Options>, String> {
     let mut opts = report::Options {
         target: PathBuf::from("target"),
         ..report::Options::default()
@@ -29,25 +35,119 @@ fn parse_report_args(args: impl Iterator<Item = String>) -> Result<report::Optio
             "--out" => opts.out = Some(value("--out")?),
             "--allow-mixed" => opts.allow_mixed = true,
             "--no-git" => opts.no_git = true,
-            "--help" | "-h" => return Err(USAGE.to_string()),
+            "--help" | "-h" => return Ok(None),
             other => return Err(format!("unknown argument `{other}`\n{USAGE}")),
         }
     }
-    Ok(opts)
+    Ok(Some(opts))
+}
+
+fn parse_compare_args(
+    args: impl Iterator<Item = String>,
+) -> Result<Option<compare::Options>, String> {
+    let mut args = args;
+    let mut paths = Vec::new();
+    let (mut threshold, mut floor, mut gpu, mut force) = (5.0, 0.05, false, false);
+    while let Some(arg) = args.next() {
+        let mut number = |name: &str| {
+            let raw = args
+                .next()
+                .ok_or_else(|| format!("{name} needs a value\n{USAGE}"))?;
+            raw.parse::<f64>()
+                .map_err(|e| format!("{name} `{raw}`: {e}"))
+        };
+        match arg.as_str() {
+            "--threshold" => threshold = number("--threshold")?,
+            "--noise-floor-ms" => floor = number("--noise-floor-ms")?,
+            "--gpu" => gpu = true,
+            "--force" => force = true,
+            "--help" | "-h" => return Ok(None),
+            other if other.starts_with("--") => {
+                return Err(format!("unknown argument `{other}`\n{USAGE}"))
+            }
+            path => paths.push(PathBuf::from(path)),
+        }
+    }
+    let [base, new] = <[PathBuf; 2]>::try_from(paths)
+        .map_err(|p| format!("compare needs BASE and NEW, got {} paths\n{USAGE}", p.len()))?;
+    Ok(Some(compare::Options {
+        threshold_pct: threshold,
+        noise_floor_ms: floor,
+        gpu,
+        force,
+        ..compare::Options::new(base, new)
+    }))
+}
+
+fn dispatch(mut args: impl Iterator<Item = String>) -> Result<i32, String> {
+    match args.next().as_deref() {
+        Some("report") => match parse_report_args(args)? {
+            Some(o) => report::run(&o),
+            None => help(),
+        },
+        Some("compare") => match parse_compare_args(args)? {
+            Some(o) => compare::run(&o),
+            None => help(),
+        },
+        Some("--help" | "-h") => help(),
+        _ => Err(USAGE.to_string()),
+    }
+}
+
+fn help() -> Result<i32, String> {
+    println!("{USAGE}");
+    Ok(0)
 }
 
 fn main() -> ExitCode {
-    let mut args = std::env::args().skip(1);
-    let result = match args.next().as_deref() {
-        Some("report") => parse_report_args(args).and_then(|o| report::run(&o)),
-        _ => Err(USAGE.to_string()),
-    };
-    match result {
+    match dispatch(std::env::args().skip(1)) {
         Ok(0) => ExitCode::SUCCESS,
         Ok(code) => ExitCode::from(code as u8),
         Err(e) => {
             eprintln!("error: {e}");
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(s: &[&str]) -> impl Iterator<Item = String> {
+        s.iter()
+            .map(|a| a.to_string())
+            .collect::<Vec<_>>()
+            .into_iter()
+    }
+
+    #[test]
+    fn compare_args_parse_flags_and_paths() {
+        let o = parse_compare_args(args(&["a.json", "--gpu", "--threshold", "2.5", "b.json"]))
+            .unwrap()
+            .unwrap();
+        assert_eq!((o.base, o.new), ("a.json".into(), "b.json".into()));
+        assert!(o.gpu && !o.force);
+        assert_eq!((o.threshold_pct, o.noise_floor_ms), (2.5, 0.05));
+    }
+
+    #[test]
+    fn compare_args_reject_bad_input() {
+        assert!(parse_compare_args(args(&["only-one"])).is_err());
+        assert!(parse_compare_args(args(&["a", "b", "--threshold", "x"])).is_err());
+        assert!(parse_compare_args(args(&["a", "b", "--bogus"])).is_err());
+    }
+
+    #[test]
+    fn help_flags_succeed_for_every_command() {
+        for cmd in [
+            &["--help"][..],
+            &["-h"],
+            &["report", "-h"],
+            &["compare", "--help"],
+        ] {
+            assert_eq!(dispatch(args(cmd)), Ok(0), "{cmd:?}");
+        }
+        assert!(dispatch(args(&[])).is_err());
     }
 }

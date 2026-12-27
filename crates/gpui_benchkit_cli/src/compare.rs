@@ -1,0 +1,391 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+use crate::results::RESULTS_SCHEMA;
+
+#[derive(Debug, Clone)]
+pub struct Options {
+    pub base: PathBuf,
+    pub new: PathBuf,
+    pub threshold_pct: f64,
+    pub noise_floor_ms: f64,
+    pub gpu: bool,
+    pub force: bool,
+}
+
+impl Options {
+    pub fn new(base: PathBuf, new: PathBuf) -> Self {
+        Options {
+            base,
+            new,
+            threshold_pct: 5.0,
+            noise_floor_ms: 0.05,
+            gpu: false,
+            force: false,
+        }
+    }
+}
+
+struct Metric {
+    key: &'static str,
+    is_ms: bool,
+    gpu_only: bool,
+}
+
+const METRICS: [Metric; 3] = [
+    Metric {
+        key: "cpu_excl_mean_ms",
+        is_ms: true,
+        gpu_only: false,
+    },
+    Metric {
+        key: "allocs_per_frame",
+        is_ms: false,
+        gpu_only: false,
+    },
+    Metric {
+        key: "gpu_mean_ms",
+        is_ms: true,
+        gpu_only: true,
+    },
+];
+
+struct Row {
+    scenario: String,
+    metric: &'static str,
+    base: f64,
+    new: f64,
+    regressed: bool,
+}
+
+fn load(path: &Path) -> Result<Value, String> {
+    let text = fs::read_to_string(path).map_err(|e| format!("reading {}: {e}", path.display()))?;
+    serde_json::from_str(&text).map_err(|e| format!("parsing {}: {e}", path.display()))
+}
+
+fn scenarios<'a>(doc: &'a Value, label: &str) -> Result<BTreeMap<String, &'a Value>, String> {
+    let rows = doc
+        .get("scenarios")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("{label}: missing `scenarios` array"))?;
+    let mut map = BTreeMap::new();
+    for row in rows {
+        let part = |k: &str| {
+            row.get(k)
+                .and_then(Value::as_str)
+                .ok_or_else(|| format!("{label}: scenario missing string `{k}`"))
+        };
+        let key = format!("{}/{}", part("group")?, part("name")?);
+        if map.insert(key.clone(), row).is_some() {
+            return Err(format!("{label}: duplicate scenario {key}"));
+        }
+    }
+    Ok(map)
+}
+
+/// Plain numbers (cpu) or `{"value": n}` objects (stderr-sourced); null or absent is None.
+fn metric_value(row: &Value, key: &str) -> Result<Option<f64>, String> {
+    let field = match row.get(key) {
+        None | Some(Value::Null) => return Ok(None),
+        Some(f) => f,
+    };
+    let number = field.get("value").unwrap_or(field);
+    number
+        .as_f64()
+        .map(Some)
+        .ok_or_else(|| format!("`{key}` is not a number: {field}"))
+}
+
+fn required(
+    row: &Value,
+    side: &str,
+    scenario: &str,
+    metric: &str,
+    path: &Path,
+) -> Result<f64, String> {
+    metric_value(row, metric)
+        .map_err(|e| format!("{scenario}: {side} {e}"))?
+        .ok_or_else(|| {
+            format!(
+                "{scenario}: gated metric `{metric}` is null in {side} ({}); rerun the report with the data it needs",
+                path.display()
+            )
+        })
+}
+
+fn check_headers(base: &Value, new: &Value, opts: &Options) -> Result<(), String> {
+    let schema = |d: &Value, label: &str| {
+        d.get("schema")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| format!("{label}: missing numeric `schema`"))
+    };
+    let (bs, ns) = (schema(base, "BASE")?, schema(new, "NEW")?);
+    if bs != ns {
+        return Err(format!("schema differs: BASE {bs}, NEW {ns}"));
+    }
+    if bs != RESULTS_SCHEMA {
+        return Err(format!(
+            "unsupported schema {bs} (this build reads {RESULTS_SCHEMA})"
+        ));
+    }
+    if opts.force {
+        return Ok(());
+    }
+    for field in ["machine", "gpui_rev"] {
+        let (b, n) = (base.get(field), new.get(field));
+        if b != n {
+            return Err(format!(
+                "`{field}` differs: BASE {}, NEW {}; pass --force to compare anyway",
+                b.map_or("missing".into(), Value::to_string),
+                n.map_or("missing".into(), Value::to_string)
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn regressed(base: f64, new: f64, metric: &Metric, opts: &Options) -> bool {
+    let over_threshold = new > base * (1.0 + opts.threshold_pct / 100.0);
+    let over_floor = !metric.is_ms || new - base > opts.noise_floor_ms;
+    over_threshold && over_floor
+}
+
+fn evaluate(base: &Value, new: &Value, opts: &Options) -> Result<Vec<Row>, String> {
+    check_headers(base, new, opts)?;
+    let base_rows = scenarios(base, "BASE")?;
+    let new_rows = scenarios(new, "NEW")?;
+    let mut rows = Vec::new();
+    for (name, base_row) in &base_rows {
+        let new_row = new_rows
+            .get(name)
+            .ok_or_else(|| format!("scenario {name} is in BASE but missing from NEW"))?;
+        for metric in METRICS.iter().filter(|m| opts.gpu || !m.gpu_only) {
+            let b = required(base_row, "BASE", name, metric.key, &opts.base)?;
+            let n = required(new_row, "NEW", name, metric.key, &opts.new)?;
+            rows.push(Row {
+                scenario: name.clone(),
+                metric: metric.key,
+                base: b,
+                new: n,
+                regressed: regressed(b, n, metric, opts),
+            });
+        }
+    }
+    Ok(rows)
+}
+
+fn delta_pct(base: f64, new: f64) -> String {
+    if base == 0.0 {
+        return if new == 0.0 {
+            "0.0%".into()
+        } else {
+            "n/a".into()
+        };
+    }
+    format!("{:+.1}%", (new - base) / base * 100.0)
+}
+
+fn table(rows: &[Row]) -> String {
+    let mut out = format!(
+        "{:<32} {:<18} {:>12} {:>12} {:>9}  verdict\n",
+        "scenario", "metric", "base", "new", "delta"
+    );
+    for r in rows {
+        out.push_str(&format!(
+            "{:<32} {:<18} {:>12.4} {:>12.4} {:>9}  {}\n",
+            r.scenario,
+            r.metric,
+            r.base,
+            r.new,
+            delta_pct(r.base, r.new),
+            if r.regressed { "REGRESSION" } else { "ok" }
+        ));
+    }
+    out
+}
+
+/// Returns the process exit code: 0 clean, 1 regression.
+pub fn run(opts: &Options) -> Result<i32, String> {
+    if !opts.threshold_pct.is_finite() || opts.threshold_pct < 0.0 {
+        return Err(format!("invalid --threshold {}", opts.threshold_pct));
+    }
+    if !opts.noise_floor_ms.is_finite() || opts.noise_floor_ms < 0.0 {
+        return Err(format!("invalid --noise-floor-ms {}", opts.noise_floor_ms));
+    }
+    let rows = evaluate(&load(&opts.base)?, &load(&opts.new)?, opts)?;
+    print!("{}", table(&rows));
+    Ok(i32::from(rows.iter().any(|r| r.regressed)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    fn temp(name: &str) -> PathBuf {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "benchkit-compare-{name}-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn row(name: &str, cpu: f64, allocs: Value, gpu: Value) -> Value {
+        json!({"group": "Demo", "name": name, "cpu_excl_mean_ms": cpu,
+               "allocs_per_frame": allocs, "gpu_mean_ms": gpu})
+    }
+
+    fn sourced(v: f64) -> Value {
+        json!({"value": v, "source": "stderr"})
+    }
+
+    fn doc(rows: Vec<Value>) -> Value {
+        json!({"schema": 1, "gpui_rev": "abc", "machine": {"os": "macos", "model": "M1"},
+               "scenarios": rows})
+    }
+
+    fn simple(cpu: f64) -> Value {
+        doc(vec![row("a", cpu, sourced(7.0), sourced(0.2))])
+    }
+
+    fn exec(base: &Value, new: &Value, tweak: impl FnOnce(&mut Options)) -> Result<i32, String> {
+        let dir = temp("run");
+        fs::write(dir.join("base.json"), base.to_string()).unwrap();
+        fs::write(dir.join("new.json"), new.to_string()).unwrap();
+        let mut o = Options::new(dir.join("base.json"), dir.join("new.json"));
+        tweak(&mut o);
+        run(&o)
+    }
+
+    #[test]
+    fn compare_flags_regression() {
+        assert_eq!(exec(&simple(10.0), &simple(10.6), |_| {}), Ok(1));
+        assert_eq!(exec(&simple(10.0), &simple(10.4), |_| {}), Ok(0));
+    }
+
+    #[test]
+    fn compare_noise_floor() {
+        assert_eq!(exec(&simple(0.02), &simple(0.03), |_| {}), Ok(0));
+        assert_eq!(
+            exec(&simple(0.02), &simple(0.03), |o| o.noise_floor_ms = 0.0),
+            Ok(1)
+        );
+    }
+
+    #[test]
+    fn compare_allocs_ignore_noise_floor() {
+        let new = doc(vec![row("a", 10.0, sourced(8.0), sourced(0.2))]);
+        assert_eq!(
+            exec(&simple(10.0), &new, |o| o.noise_floor_ms = 100.0),
+            Ok(1)
+        );
+    }
+
+    #[test]
+    fn compare_gpu_gated_only_with_flag() {
+        let new = doc(vec![row("a", 10.0, sourced(7.0), sourced(0.9))]);
+        assert_eq!(exec(&simple(10.0), &new, |_| {}), Ok(0));
+        assert_eq!(exec(&simple(10.0), &new, |o| o.gpu = true), Ok(1));
+    }
+
+    #[test]
+    fn compare_refuses_machine_mismatch() {
+        let mut other = simple(10.0);
+        other["machine"]["model"] = json!("M3");
+        let err = exec(&simple(10.0), &other, |_| {}).unwrap_err();
+        assert!(err.contains("machine"), "{err}");
+        assert_eq!(exec(&simple(10.0), &other, |o| o.force = true), Ok(0));
+        let mut slow = simple(12.0);
+        slow["machine"]["model"] = json!("M3");
+        assert_eq!(exec(&simple(10.0), &slow, |o| o.force = true), Ok(1));
+    }
+
+    #[test]
+    fn compare_refuses_gpui_rev_mismatch() {
+        let mut other = simple(10.0);
+        other["gpui_rev"] = json!("def");
+        let err = exec(&simple(10.0), &other, |_| {}).unwrap_err();
+        assert!(err.contains("gpui_rev"), "{err}");
+    }
+
+    #[test]
+    fn compare_refuses_schema_mismatch() {
+        let mut other = simple(10.0);
+        other["schema"] = json!(2);
+        let err = exec(&simple(10.0), &other, |o| o.force = true).unwrap_err();
+        assert!(err.contains("schema"), "{err}");
+    }
+
+    #[test]
+    fn compare_missing_scenario_is_error() {
+        let base = doc(vec![
+            row("a", 1.0, sourced(1.0), Value::Null),
+            row("b", 1.0, sourced(1.0), Value::Null),
+        ]);
+        let new = doc(vec![row("a", 1.0, sourced(1.0), Value::Null)]);
+        let err = exec(&base, &new, |_| {}).unwrap_err();
+        assert!(
+            err.contains("Demo/b") && err.contains("missing from NEW"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn compare_null_gated_metric_is_error() {
+        let nulled = doc(vec![row("a", 10.0, Value::Null, sourced(0.2))]);
+        for (base, new, side) in [
+            (&nulled, &simple(10.0), "BASE"),
+            (&simple(10.0), &nulled, "NEW"),
+        ] {
+            let err = exec(base, new, |_| {}).unwrap_err();
+            assert!(
+                err.contains("Demo/a") && err.contains("allocs_per_frame") && err.contains(side),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn compare_null_gpu_is_error_only_with_flag() {
+        let no_gpu = doc(vec![row("a", 10.0, sourced(7.0), Value::Null)]);
+        assert_eq!(exec(&no_gpu, &no_gpu, |_| {}), Ok(0));
+        let err = exec(&no_gpu, &no_gpu, |o| o.gpu = true).unwrap_err();
+        assert!(err.contains("gpu_mean_ms"), "{err}");
+    }
+
+    #[test]
+    fn compare_zero_base_regresses_on_any_increase() {
+        let base = doc(vec![row("a", 10.0, sourced(0.0), Value::Null)]);
+        let new = doc(vec![row("a", 10.0, sourced(1.0), Value::Null)]);
+        assert_eq!(exec(&base, &new, |_| {}), Ok(1));
+    }
+
+    #[test]
+    fn table_has_row_per_metric_with_verdict() {
+        let rows = evaluate(
+            &simple(10.0),
+            &simple(10.6),
+            &Options::new("b".into(), "n".into()),
+        )
+        .unwrap();
+        let text = table(&rows);
+        assert_eq!(rows.len(), 2);
+        assert!(
+            text.contains("cpu_excl_mean_ms")
+                && text.contains("+6.0%")
+                && text.contains("REGRESSION"),
+            "{text}"
+        );
+        assert!(
+            text.contains("allocs_per_frame") && text.contains("ok"),
+            "{text}"
+        );
+    }
+}
