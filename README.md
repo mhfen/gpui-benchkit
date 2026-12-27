@@ -12,7 +12,7 @@ Not published to crates.io; use it as a git dependency. Pinned gpui revision: se
 
 ```sh
 git clone <this repo> && cd gpui-benchkit
-cargo bench -p gpui_benchkit --features bench --bench demo 2>&1 | tee target/bench.log
+mkdir -p target && cargo bench -p gpui_benchkit --features bench --bench demo 2>&1 | tee target/bench.log
 cargo run -p gpui_benchkit_cli -- report --log target/bench.log
 cargo run -p gpui_benchkit_cli -- compare target/benchkit/results.json target/benchkit/results.json
 cargo run -p gpui_benchkit_cli -- doctor
