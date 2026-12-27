@@ -1,0 +1,30 @@
+---
+name: gpui-benchkit
+description: Use for any GPUI performance claim, regression check or benchmark. Runs validated headless bench scenarios and produces a results file with CPU, GPU, allocations and primitive counts. Triggers on "frame time", "perf regression", "is this faster", "bench_view", "gpui-benchkit".
+---
+
+# gpui-benchkit
+
+Never quote a perf number without the results file it came from. A number with no `results.json` (and its `checks`) is a guess.
+
+## Workflow
+
+1. `gpui-benchkit doctor` (or `cargo run -p gpui_benchkit_cli -- doctor`). Fix errors first; a missing gpui_platform `font-kit` renders blank text while tests still pass.
+2. Write a scenario with `gpui_benchkit::view::bench_view(cx, &spec, build, frame, validate)`. `validate` must assert the scene is what you think you are measuring (primitive counts, entity counts). It runs before and after measurement; failure panics and writes no numbers. See `crates/gpui_benchkit/benches/demo.rs`.
+3. Run and keep the log: `cargo bench -p <crate> --features bench --bench <name> 2>&1 | tee target/bench.log`. The log is needed for GPU time and allocations.
+4. `gpui-benchkit report --log target/bench.log`. Writes `target/benchkit/results.json`. It refuses failed, mixed or stale scenarios; do not work around that with `--allow-mixed` unless you know why.
+5. Compare against a saved baseline: `gpui-benchkit compare BASE.json NEW.json`. Exit 0 no regression, 1 regression, 2 refused. Use `--gpu` to gate GPU time too.
+
+Baseline and new runs must come from the same machine and gpui rev; `compare` refuses otherwise (`--force` overrides, and then say so).
+
+## Pitfalls
+
+- `cx.notify()` dirties every ancestor view. Wrap per-frame siblings that did not change in `.cached(...)`.
+- Rounded or bordered quads become 5 scene primitives each (zed-industries/gpui#1205). Use plain quads for bulk markers. `check::quads_per_entity` catches this in `validate`.
+- `BoundsTree::insert` dominates CPU for many small primitives and its cost grows with overlap (zed-industries/gpui#1206). Many overlapping markers are expensive; do not blame your own code first.
+- Missing gpui_platform `font-kit`: text is blank, tests pass, GPU numbers look great. Run `doctor`.
+- Setup work inside the frame closure inflates CPU; wrap it in `frame.exclude.time(|| ...)`. Compare gates the excluded figure.
+
+## Reporting
+
+State the scenario, `cpu_excl_mean_ms`, allocs per frame, primitive counts and the path to `results.json`. GPU time, allocs and bytes are parsed from gpui's stderr (`"source": "stderr"`); say so when relying on them.

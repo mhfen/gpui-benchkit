@@ -1,0 +1,50 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  macos:
+    if: github.event_name != 'schedule'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --workspace --all-features
+      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - run: cargo fmt --check
+      - run: cargo bench -p gpui_benchkit --features bench --bench demo -- --test
+
+  linux:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libfontconfig1-dev libasound2-dev libvulkan-dev
+      - run: cargo build --workspace
+      - run: cargo test --workspace
+
+  nightly-upstream:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Point gpui at upstream main
+        run: |
+          set -euo pipefail
+          head=$(git ls-remote https://github.com/zed-industries/gpui refs/heads/main | cut -f1)
+          test -n "$head"
+          sed -i '' -E "s/rev = \"[0-9a-f]{40}\"/rev = \"$head\"/" Cargo.toml
+          grep -c "$head" Cargo.toml
+          echo "gpui main: $head"
+      - run: cargo update -p gpui -p gpui_platform
+      - run: cargo test --workspace --all-features
+      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - run: cargo bench -p gpui_benchkit --features bench --bench demo -- --test
