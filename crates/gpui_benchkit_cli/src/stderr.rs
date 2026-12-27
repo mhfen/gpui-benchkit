@@ -37,33 +37,46 @@ fn duration_ns(text: &str) -> Option<f64> {
 }
 
 /// Parses `median 7.102 allocations (...)`, scaling a `K`/`M`/`G` prefix token.
-fn median(rest: &str) -> Option<f64> {
-    let mut tokens = rest.trim().strip_prefix("median ")?.split_whitespace();
-    let value: f64 = tokens.next()?.parse().ok()?;
-    let scale = match tokens.next()? {
-        "K" => 1e3,
-        "M" => 1e6,
-        "G" => 1e9,
-        _ => 1.0,
+fn median(rest: &str, unit: &str) -> Result<f64, String> {
+    let mut tokens = rest
+        .trim()
+        .strip_prefix("median ")
+        .ok_or("expected `median <value>`")?
+        .split_whitespace();
+    let value: f64 = tokens
+        .next()
+        .and_then(|t| t.parse().ok())
+        .ok_or("unparsable median value")?;
+    let scale = match tokens.next() {
+        Some("K") => 1e3,
+        Some("M") => 1e6,
+        Some("G") => 1e9,
+        Some(t) if t == unit => return Ok(value),
+        other => return Err(format!("unknown unit token {other:?}, expected `{unit}`")),
     };
-    Some(value * scale)
+    match tokens.next() {
+        Some(t) if t == unit => Ok(value * scale),
+        other => Err(format!("unknown unit token {other:?}, expected `{unit}`")),
+    }
 }
 
-fn parse_block(name: &str, lines: &[&str]) -> Result<StderrStats, String> {
+fn parse_block(name: &str, lines: &[&str], gpu_optional: bool) -> Result<StderrStats, String> {
     let mut stats = StderrStats::default();
+    let mut saw_gpu_section = false;
     for (i, line) in lines.iter().enumerate() {
         let trimmed = line.trim_start();
         if let Some(rest) = trimmed.strip_prefix("allocations per iteration:") {
             stats.allocs_per_frame = Some(
-                median(rest)
-                    .ok_or_else(|| format!("{name}: unparsable allocations line `{trimmed}`"))?,
+                median(rest, "allocations")
+                    .map_err(|e| format!("{name}: allocations per iteration: {e}"))?,
             );
         } else if let Some(rest) = trimmed.strip_prefix("allocated bytes per iteration:") {
-            stats.bytes_per_frame =
-                Some(median(rest).ok_or_else(|| {
-                    format!("{name}: unparsable allocated bytes line `{trimmed}`")
-                })?);
+            stats.bytes_per_frame = Some(
+                median(rest, "bytes")
+                    .map_err(|e| format!("{name}: allocated bytes per iteration: {e}"))?,
+            );
         } else if trimmed == "GPU frame time:" {
+            saw_gpu_section = true;
             let base = indent(line);
             let mean = lines[i + 1..]
                 .iter()
@@ -76,10 +89,26 @@ fn parse_block(name: &str, lines: &[&str]) -> Result<StderrStats, String> {
             );
         }
     }
+    if stats.allocs_per_frame.is_none() {
+        return Err(format!("{name}: missing field `allocations per iteration`"));
+    }
+    if stats.bytes_per_frame.is_none() {
+        return Err(format!(
+            "{name}: missing field `allocated bytes per iteration`"
+        ));
+    }
+    if !saw_gpu_section && !gpu_optional {
+        return Err(format!("{name}: missing field `GPU frame time`"));
+    }
     Ok(stats)
 }
 
+/// GPU timing may only be absent off macOS.
 pub fn parse(log: &str) -> Result<BTreeMap<String, StderrStats>, String> {
+    parse_with(log, !cfg!(target_os = "macos"))
+}
+
+fn parse_with(log: &str, gpu_optional: bool) -> Result<BTreeMap<String, StderrStats>, String> {
     let lines: Vec<&str> = log.lines().collect();
     let mut out = BTreeMap::new();
     for (i, line) in lines.iter().enumerate() {
@@ -92,7 +121,7 @@ pub fn parse(log: &str) -> Result<BTreeMap<String, StderrStats>, String> {
             .map_or(lines.len(), |n| i + 1 + n);
         out.insert(
             normalize(name),
-            parse_block(name.trim(), &lines[i + 1..end])?,
+            parse_block(name.trim(), &lines[i + 1..end], gpu_optional)?,
         );
     }
     Ok(out)
@@ -123,10 +152,14 @@ mod tests {
         }
     }
 
+    const HEAD: &str = "GPUI bench report (all observed iterations): Demo/scenario/x\n";
+    const ALLOCS: &str = "  allocations per iteration: median 7.102 allocations (min 7, max 8, samples 2)\n  allocated bytes per iteration: median 878.688 bytes (min 5, max 9, samples 2)\n";
+    const GPU: &str = "  GPU frame time:\n    samples: 3\n    mean: 0.248ms\n";
+
     #[test]
     fn stderr_missing_mean_is_error() {
-        let log = "GPUI bench report (all observed iterations): Demo/scenario/x\n  GPU frame time:\n    samples: 3\n    p50: 0.2ms\n";
-        let err = parse(log).unwrap_err();
+        let log = format!("{HEAD}{ALLOCS}  GPU frame time:\n    samples: 3\n    p50: 0.2ms\n");
+        let err = parse(&log).unwrap_err();
         assert!(
             err.contains("GPU frame time") && err.contains("Demo/scenario/x"),
             "{err}"
@@ -135,15 +168,56 @@ mod tests {
 
     #[test]
     fn stderr_mean_of_other_histogram_is_not_used() {
-        let log = "GPUI bench report (all observed iterations): Demo/scenario/x\n  window draw:\n    mean: 0.5ms\n  GPU frame time:\n    samples: 3\n  other:\n    mean: 0.9ms\n";
-        assert!(parse(log).unwrap_err().contains("GPU frame time"));
+        let log = format!("{HEAD}{ALLOCS}  window draw:\n    mean: 0.5ms\n  GPU frame time:\n    samples: 3\n  other:\n    mean: 0.9ms\n");
+        assert!(parse(&log).unwrap_err().contains("GPU frame time"));
+    }
+
+    #[test]
+    fn stderr_renamed_headers_are_errors() {
+        let renamed = REAL
+            .replace("allocations per iteration:", "heap allocs per iteration:")
+            .replace("foreground heap allocs", "foreground allocations");
+        let err = parse(&renamed).unwrap_err();
+        assert!(
+            err.contains("Demo/scenario/plain-2000") && err.contains("allocations per iteration"),
+            "{err}"
+        );
+        let renamed = REAL.replace("allocated bytes per iteration:", "bytes per iteration:");
+        assert!(parse(&renamed)
+            .unwrap_err()
+            .contains("allocated bytes per iteration"));
+        let renamed = REAL.replace("GPU frame time:", "GPU time:");
+        assert!(parse_with(&renamed, false)
+            .unwrap_err()
+            .contains("GPU frame time"));
+    }
+
+    #[test]
+    fn stderr_gpu_section_absence_depends_on_host() {
+        let log = format!("{HEAD}{ALLOCS}");
+        assert!(parse_with(&log, false)
+            .unwrap_err()
+            .contains("GPU frame time"));
+        assert_eq!(parse_with(&log, true).unwrap()["Demo/x"].gpu_mean_ns, None);
+    }
+
+    #[test]
+    fn stderr_unknown_unit_is_error() {
+        let log = format!("{HEAD}{GPU}  allocated bytes per iteration: median 8 bytes (min 1, max 2, samples 2)\n  allocations per iteration: median 1.5 T allocations (min 1, max 2, samples 3)\n");
+        let err = parse(&log).unwrap_err();
+        assert!(
+            err.contains("allocations per iteration") && err.contains("unknown unit"),
+            "{err}"
+        );
+        let log = log.replace("1.5 T allocations", "1.5 widgets");
+        assert!(parse(&log).unwrap_err().contains("unknown unit"));
     }
 
     #[test]
     fn stderr_scales_prefixed_values() {
-        let log = "GPUI bench report (all observed iterations): G/i/s\n  allocations per iteration: median 1.500 K allocations (min 1, max 2, samples 3)\n";
-        let s = &parse(log).unwrap()["G/s"];
+        let log = format!("{HEAD}{GPU}  allocations per iteration: median 1.500 K allocations (min 1, max 2, samples 3)\n  allocated bytes per iteration: median 2.000 M bytes (min 1, max 2, samples 3)\n");
+        let s = &parse(&log).unwrap()["Demo/x"];
         assert_eq!(s.allocs_per_frame, Some(1500.0));
-        assert_eq!(s.gpu_mean_ns, None);
+        assert_eq!(s.bytes_per_frame, Some(2e6));
     }
 }

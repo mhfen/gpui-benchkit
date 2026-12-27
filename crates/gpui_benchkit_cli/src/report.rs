@@ -161,6 +161,22 @@ pub fn build(opts: &Options) -> Result<Outcome, String> {
         ));
     }
 
+    let mut warnings = Vec::new();
+    if run_ids.len() > 1 {
+        for id in &run_ids {
+            let names: Vec<String> = sides
+                .iter()
+                .filter(|s| s.run_id == *id)
+                .map(|s| format!("{}/{}", s.group, s.name))
+                .collect();
+            warnings.push(format!(
+                "mixed runs allowed: run {id}: {}",
+                names.join(", ")
+            ));
+        }
+        warnings.push("mixed runs: staleness is only checked per scenario, not across runs".into());
+    }
+
     let failures: Vec<Failure> = sides
         .iter()
         .filter_map(|s| {
@@ -180,7 +196,6 @@ pub fn build(opts: &Options) -> Result<Outcome, String> {
     };
 
     let criterion_dir = opts.target.join("criterion");
-    let mut warnings = Vec::new();
     let mut rows = Vec::new();
     let mut skipped = Vec::new();
     for side in sides.iter().filter(|s| s.failed.is_none()) {
@@ -195,10 +210,13 @@ pub fn build(opts: &Options) -> Result<Outcome, String> {
             continue;
         }
         let stats = log.get(&key);
-        if opts.log.is_some() && stats.is_none() {
-            warnings.push(format!("{key}: no GPUI report in the stderr log"));
-        }
-        let stats = stats.cloned().unwrap_or_default();
+        let stats = match (&opts.log, stats) {
+            (_, Some(s)) => s.clone(),
+            (Some(path), None) => {
+                return Err(format!("{key}: no GPUI report block in {}", path.display()))
+            }
+            (None, None) => StderrStats::default(),
+        };
         let cpu_mean_ms = cpu.mean_ns / 1e6;
         let excluded = if side.frames == 0 {
             0.0
@@ -340,6 +358,11 @@ mod tests {
         let rows = out.results["scenarios"].as_array().unwrap();
         let ids: Vec<_> = rows.iter().map(|r| r["run_id"].as_str().unwrap()).collect();
         assert_eq!(ids, ["1", "2"]);
+        let joined = out.warnings.join("\n");
+        assert!(
+            joined.contains("run 1: Demo/a") && joined.contains("run 2: Demo/b"),
+            "{joined}"
+        );
     }
 
     #[test]
@@ -364,7 +387,10 @@ mod tests {
             .map(|r| r["name"].as_str().unwrap())
             .collect();
         assert_eq!(names, ["fresh"]);
-        assert!(out.warnings[0].contains("Demo/old"));
+        assert!(out
+            .warnings
+            .iter()
+            .any(|w| w.starts_with("skipped Demo/old")));
     }
 
     #[test]
@@ -390,6 +416,22 @@ mod tests {
         assert_eq!(row["primitives"]["quads"], 5);
         assert_eq!(out.results["gpui_rev"], "abc123");
         assert_eq!(out.results["schema"], 1);
+    }
+
+    #[test]
+    fn report_errors_when_scenario_missing_from_log() {
+        let root = workspace("nolog");
+        side(&root, "other", "1", false);
+        crit(&root, "other");
+        let log = root.join("run.log");
+        fs::write(&log, include_str!("../tests/fixtures/demo-plain-2000.log")).unwrap();
+        let mut o = opts(&root);
+        o.log = Some(log);
+        let err = build(&o).unwrap_err();
+        assert!(
+            err.contains("Demo/other") && err.contains("no GPUI report"),
+            "{err}"
+        );
     }
 
     #[test]
