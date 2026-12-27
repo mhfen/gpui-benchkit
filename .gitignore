@@ -1,2 +1,4 @@
 /target
 /.superpowers
+/crates/*/tests/fixtures/doctor/*/target
+/crates/*/tests/fixtures/doctor/*/Cargo.lock

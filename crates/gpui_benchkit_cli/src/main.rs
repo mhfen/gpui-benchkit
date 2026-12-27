@@ -1,5 +1,6 @@
 mod compare;
 mod criterion;
+mod doctor;
 mod report;
 mod results;
 mod stderr;
@@ -9,10 +10,12 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage: gpui-benchkit report [--target DIR] [--log FILE] [--out FILE] [--allow-mixed] [--no-git]
        gpui-benchkit compare BASE NEW [--threshold PCT=5] [--noise-floor-ms MS=0.05] [--gpu] [--force]
+       gpui-benchkit doctor [--manifest-path P] [--json]
 
   --allow-mixed  accept side files from different runs; per-scenario staleness is still
                  checked, but old criterion data newer than its own side file is reported as is
-  compare exit codes: 0 no regression, 1 regression, 2 refused or invalid input";
+  compare exit codes: 0 no regression, 1 regression, 2 refused or invalid input
+  doctor exit codes: 0 no errors (warnings allowed), 1 error finding, 2 cargo failed or bad input";
 
 /// `None` means help was requested.
 fn parse_report_args(
@@ -79,6 +82,27 @@ fn parse_compare_args(
     }))
 }
 
+fn parse_doctor_args(
+    args: impl Iterator<Item = String>,
+) -> Result<Option<doctor::Options>, String> {
+    let mut opts = doctor::Options::default();
+    let mut args = args;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--manifest-path" => {
+                let path = args
+                    .next()
+                    .ok_or_else(|| format!("--manifest-path needs a value\n{USAGE}"))?;
+                opts.manifest_path = Some(PathBuf::from(path));
+            }
+            "--json" => opts.json = true,
+            "--help" | "-h" => return Ok(None),
+            other => return Err(format!("unknown argument `{other}`\n{USAGE}")),
+        }
+    }
+    Ok(Some(opts))
+}
+
 fn dispatch(mut args: impl Iterator<Item = String>) -> Result<i32, String> {
     match args.next().as_deref() {
         Some("report") => match parse_report_args(args)? {
@@ -87,6 +111,10 @@ fn dispatch(mut args: impl Iterator<Item = String>) -> Result<i32, String> {
         },
         Some("compare") => match parse_compare_args(args)? {
             Some(o) => compare::run(&o),
+            None => help(),
+        },
+        Some("doctor") => match parse_doctor_args(args)? {
+            Some(o) => doctor::run(&o),
             None => help(),
         },
         Some("--help" | "-h") => help(),
@@ -139,12 +167,24 @@ mod tests {
     }
 
     #[test]
+    fn doctor_args_parse_flags() {
+        let o = parse_doctor_args(args(&["--json", "--manifest-path", "x/Cargo.toml"]))
+            .unwrap()
+            .unwrap();
+        assert!(o.json);
+        assert_eq!(o.manifest_path, Some("x/Cargo.toml".into()));
+        assert!(parse_doctor_args(args(&["--manifest-path"])).is_err());
+        assert!(parse_doctor_args(args(&["--bogus"])).is_err());
+    }
+
+    #[test]
     fn help_flags_succeed_for_every_command() {
         for cmd in [
             &["--help"][..],
             &["-h"],
             &["report", "-h"],
             &["compare", "--help"],
+            &["doctor", "-h"],
         ] {
             assert_eq!(dispatch(args(cmd)), Ok(0), "{cmd:?}");
         }

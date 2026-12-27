@@ -1,0 +1,73 @@
+gpui v0.3.0 (https://github.com/zed-industries/gpui?rev=dae5f99965b8da7f845223060411f6ad9058de72#dae5f999)
+├── gpui_platform v0.3.0 (https://github.com/zed-industries/gpui?rev=dae5f99965b8da7f845223060411f6ad9058de72#dae5f999)
+│   ├── gpui_platform feature "default"
+│   │   └── doctor_fixture_missing_font_kit v0.1.0 (/fixture/missing_font_kit)
+│   │       └── doctor_fixture_missing_font_kit feature "default" (command-line)
+│   │   [dev-dependencies]
+│   │   └── doctor_fixture_missing_font_kit v0.1.0 (/fixture/missing_font_kit) (*)
+│   ├── gpui_platform feature "font-kit"
+│   │   └── gpui_platform feature "text-system"
+│   │       └── gpui_platform feature "test-support"
+│   │           [dev-dependencies]
+│   │           └── doctor_fixture_missing_font_kit v0.1.0 (/fixture/missing_font_kit) (*)
+│   ├── gpui_platform feature "gpui_renderer_wgpu"
+│   │   └── gpui_platform feature "text-system" (*)
+│   ├── gpui_platform feature "headless-renderer"
+│   │   └── gpui_platform feature "test-support" (*)
+│   ├── gpui_platform feature "image"
+│   │   └── gpui_platform feature "default" (*)
+│   ├── gpui_platform feature "multithreaded"
+│   │   └── gpui_platform feature "default" (*)
+│   ├── gpui_platform feature "test-support" (*)
+│   └── gpui_platform feature "text-system" (*)
+├── gpui_platform_apple v0.3.0 (https://github.com/zed-industries/gpui?rev=dae5f99965b8da7f845223060411f6ad9058de72#dae5f999)
+│   ├── gpui_platform_apple feature "default"
+│   │   └── gpui_platform_macos v0.3.0 (https://github.com/zed-industries/gpui?rev=dae5f99965b8da7f845223060411f6ad9058de72#dae5f999)
+│   │       └── gpui_platform v0.3.0 (https://github.com/zed-industries/gpui?rev=dae5f99965b8da7f845223060411f6ad9058de72#dae5f999) (*)
+│   │       ├── gpui_platform_macos feature "font-kit"
+│   │       │   └── gpui_platform feature "font-kit" (*)
+│   │       ├── gpui_platform_macos feature "headless-renderer"
+│   │       │   ├── gpui_platform feature "headless-renderer" (*)
+│   │       │   └── gpui_platform_macos feature "test-support"
+│   │       │       └── gpui_platform feature "test-support" (*)
+│   │       └── gpui_platform_macos feature "test-support" (*)
+│   └── gpui_platform_apple feature "font-kit"
+│       └── gpui_platform_macos feature "font-kit" (*)
+├── gpui_platform_macos v0.3.0 (https://github.com/zed-industries/gpui?rev=dae5f99965b8da7f845223060411f6ad9058de72#dae5f999) (*)
+└── gpui_renderer_metal v0.3.0 (https://github.com/zed-industries/gpui?rev=dae5f99965b8da7f845223060411f6ad9058de72#dae5f999)
+    ├── gpui_renderer_metal feature "default"
+    │   └── gpui_platform_macos v0.3.0 (https://github.com/zed-industries/gpui?rev=dae5f99965b8da7f845223060411f6ad9058de72#dae5f999) (*)
+    ├── gpui_renderer_metal feature "headless-renderer"
+    │   ├── gpui_platform_macos feature "headless-renderer" (*)
+    │   └── gpui_renderer_metal feature "test-support"
+    │       └── gpui_platform_macos feature "test-support" (*)
+    └── gpui_renderer_metal feature "test-support" (*)
+├── gpui feature "default"
+│   └── doctor_fixture_missing_font_kit v0.1.0 (/fixture/missing_font_kit) (*)
+│   [dev-dependencies]
+│   └── doctor_fixture_missing_font_kit v0.1.0 (/fixture/missing_font_kit) (*)
+├── gpui feature "font-kit"
+│   └── gpui feature "default" (*)
+├── gpui feature "headless-renderer"
+│   ├── gpui feature "test-support"
+│   │   [dev-dependencies]
+│   │   └── doctor_fixture_missing_font_kit v0.1.0 (/fixture/missing_font_kit) (*)
+│   │   ├── gpui_platform feature "test-support" (*)
+│   │   ├── gpui_platform_macos feature "test-support" (*)
+│   │   └── gpui_renderer_metal feature "test-support" (*)
+│   ├── gpui_platform feature "headless-renderer" (*)
+│   ├── gpui_platform_macos feature "headless-renderer" (*)
+│   └── gpui_renderer_metal feature "headless-renderer" (*)
+├── gpui feature "image"
+│   ├── gpui feature "default" (*)
+│   ├── gpui feature "image" (*)
+│   └── gpui_platform feature "image" (*)
+├── gpui feature "proptest"
+│   └── gpui feature "test-support" (*)
+├── gpui feature "test-support" (*)
+├── gpui feature "wayland"
+│   ├── gpui feature "default" (*)
+│   └── gpui feature "test-support" (*)
+└── gpui feature "x11"
+    ├── gpui feature "default" (*)
+    └── gpui feature "test-support" (*)
