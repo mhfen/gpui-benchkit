@@ -10,7 +10,7 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage: gpui-benchkit report [--target DIR] [--log FILE] [--out FILE] [--allow-mixed] [--no-git]
        gpui-benchkit compare BASE NEW [--threshold PCT=5] [--noise-floor-ms MS=0.05] [--gpu] [--force]
-       gpui-benchkit doctor [--manifest-path P] [--json]
+       gpui-benchkit doctor [--manifest-path P] [--json] [--verbose]
 
   --allow-mixed  accept side files from different runs; per-scenario staleness is still
                  checked, but old criterion data newer than its own side file is reported as is
@@ -96,6 +96,7 @@ fn parse_doctor_args(
                 opts.manifest_path = Some(PathBuf::from(path));
             }
             "--json" => opts.json = true,
+            "--verbose" => opts.verbose = true,
             "--help" | "-h" => return Ok(None),
             other => return Err(format!("unknown argument `{other}`\n{USAGE}")),
         }
@@ -168,10 +169,15 @@ mod tests {
 
     #[test]
     fn doctor_args_parse_flags() {
-        let o = parse_doctor_args(args(&["--json", "--manifest-path", "x/Cargo.toml"]))
-            .unwrap()
-            .unwrap();
-        assert!(o.json);
+        let o = parse_doctor_args(args(&[
+            "--json",
+            "--verbose",
+            "--manifest-path",
+            "x/Cargo.toml",
+        ]))
+        .unwrap()
+        .unwrap();
+        assert!(o.json && o.verbose);
         assert_eq!(o.manifest_path, Some("x/Cargo.toml".into()));
         assert!(parse_doctor_args(args(&["--manifest-path"])).is_err());
         assert!(parse_doctor_args(args(&["--bogus"])).is_err());

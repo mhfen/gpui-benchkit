@@ -6,16 +6,24 @@ use serde_json::{json, Value};
 
 const CRATES: [&str; 2] = ["gpui", "gpui_platform"];
 
+/// Dev-only features whose absence in the shipped binary fails silently, with the consequence.
+const SILENT_FAILURE_FEATURES: [(&str, &str); 1] = [(
+    "font-kit",
+    "on macOS every glyph renders blank with no error",
+)];
+
 #[derive(Debug, Clone, Default)]
 pub struct Options {
     pub manifest_path: Option<PathBuf>,
     pub json: bool,
+    pub verbose: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
     Error,
     Warn,
+    Info,
 }
 
 impl Level {
@@ -23,6 +31,7 @@ impl Level {
         match self {
             Level::Error => "error",
             Level::Warn => "warn",
+            Level::Info => "info",
         }
     }
 }
@@ -34,6 +43,8 @@ pub struct Finding {
     pub package: String,
     pub message: String,
     pub fix: String,
+    /// Features the finding is about, when it concerns specific ones.
+    pub features: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,77 +144,150 @@ pub fn font_source_finding(pkg: &Package, platform_features: &BTreeSet<String>) 
                   no font source and every glyph renders blank with no error"
             .into(),
         fix: "add `features = [\"font-kit\"]` to the gpui_platform dependency".into(),
+        features: Vec::new(),
     })
 }
 
-pub fn feature_split_finding(
+pub fn feature_split_findings(
     pkg: &Package,
     krate: &str,
     normal: &BTreeSet<String>,
     with_dev: &BTreeSet<String>,
-) -> Option<Finding> {
-    let only: Vec<&str> = with_dev.difference(normal).map(String::as_str).collect();
-    if only.is_empty() {
-        return None;
+    verbose: bool,
+) -> Vec<Finding> {
+    let only: Vec<String> = with_dev.difference(normal).cloned().collect();
+    let mut findings = Vec::new();
+    for (feature, consequence) in SILENT_FAILURE_FEATURES {
+        if !only.iter().any(|f| f == feature) {
+            continue;
+        }
+        findings.push(Finding {
+            id: "feature-split",
+            level: Level::Warn,
+            package: pkg.name.clone(),
+            message: format!(
+                "{krate} feature `{feature}` is enabled only for tests/benches; tests pass \
+                 while the shipped binary lacks it ({consequence})"
+            ),
+            fix: format!("add `features = [\"{feature}\"]` to the normal {krate} dependency"),
+            features: vec![feature.to_string()],
+        });
     }
-    Some(Finding {
-        id: "feature-split",
-        level: Level::Warn,
-        package: pkg.name.clone(),
-        message: format!(
-            "{krate} features enabled only for tests/benches: {}. Tests can pass while the \
-             shipped binary lacks them (a missing `font-kit` once rendered blank text under \
-             passing tests)",
-            only.join(", ")
-        ),
-        fix: format!("enable any of these the binary needs on the normal {krate} dependency"),
-    })
+    if verbose && !only.is_empty() {
+        findings.push(Finding {
+            id: "feature-split",
+            level: Level::Info,
+            package: pkg.name.clone(),
+            message: format!(
+                "{krate} features enabled only for tests/benches: {}",
+                only.join(", ")
+            ),
+            fix: String::new(),
+            features: only,
+        });
+    }
+    findings
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TreeError {
+    /// The crate is not in the package's dependency graph for the host target.
+    NotADependency,
+    Failed(String),
+}
+
+impl From<TreeError> for String {
+    fn from(e: TreeError) -> String {
+        match e {
+            TreeError::NotADependency => "crate is not a dependency".to_string(),
+            TreeError::Failed(m) => m,
+        }
+    }
+}
+
+pub fn classify_tree_failure(stderr: &str) -> bool {
+    stderr.contains("did not match any packages")
 }
 
 /// `tree` yields the `cargo tree` text for (package, crate, edges).
 pub fn analyze(
     packages: &[Package],
+    host: &str,
     check_font_source: bool,
-    mut tree: impl FnMut(&str, &str, Edges) -> Result<String, String>,
+    verbose: bool,
+    mut tree: impl FnMut(&str, &str, Edges) -> Result<String, TreeError>,
 ) -> Result<Vec<Finding>, String> {
     let mut findings = Vec::new();
+    let skip = |pkg: &Package, krate: &str| Finding {
+        id: "skipped",
+        level: Level::Info,
+        package: pkg.name.clone(),
+        message: format!("skipped {}: {krate} not a dependency on {host}", pkg.name),
+        fix: String::new(),
+        features: Vec::new(),
+    };
     for pkg in packages {
         if check_font_source && pkg.has_bin && pkg.depends_normally_on("gpui_platform") {
-            let text = tree(&pkg.name, "gpui_platform", Edges::Normal)?;
-            let features = parse_tree_features(&text, "gpui_platform");
-            findings.extend(font_source_finding(pkg, &features));
+            match tree(&pkg.name, "gpui_platform", Edges::Normal) {
+                Ok(text) => {
+                    let features = parse_tree_features(&text, "gpui_platform");
+                    findings.extend(font_source_finding(pkg, &features));
+                }
+                Err(TreeError::NotADependency) => findings.push(skip(pkg, "gpui_platform")),
+                Err(e) => return Err(e.into()),
+            }
         }
         for krate in CRATES.into_iter().filter(|k| pkg.depends_on(k)) {
             let normal = if pkg.depends_normally_on(krate) {
-                parse_tree_features(&tree(&pkg.name, krate, Edges::Normal)?, krate)
+                match tree(&pkg.name, krate, Edges::Normal) {
+                    Ok(text) => parse_tree_features(&text, krate),
+                    Err(TreeError::NotADependency) => BTreeSet::new(),
+                    Err(e) => return Err(e.into()),
+                }
             } else {
                 BTreeSet::new()
             };
-            let with_dev = parse_tree_features(&tree(&pkg.name, krate, Edges::WithDev)?, krate);
-            findings.extend(feature_split_finding(pkg, krate, &normal, &with_dev));
+            match tree(&pkg.name, krate, Edges::WithDev) {
+                Ok(text) => {
+                    let with_dev = parse_tree_features(&text, krate);
+                    findings.extend(feature_split_findings(
+                        pkg, krate, &normal, &with_dev, verbose,
+                    ));
+                }
+                Err(TreeError::NotADependency) => {}
+                Err(e) => return Err(e.into()),
+            }
         }
     }
     Ok(findings)
 }
 
-fn run_cargo(args: &[&str], manifest: Option<&PathBuf>) -> Result<String, String> {
+fn run_cargo_raw(args: &[&str], manifest: Option<&PathBuf>) -> Result<String, (String, String)> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let mut cmd = Command::new(&cargo);
     cmd.args(args);
     if let Some(m) = manifest {
         cmd.arg("--manifest-path").arg(m);
     }
-    let out = cmd
-        .output()
-        .map_err(|e| format!("running `{cargo} {}`: {e}", args.join(" ")))?;
+    let out = cmd.output().map_err(|e| {
+        (
+            format!("running `{cargo} {}`: {e}", args.join(" ")),
+            String::new(),
+        )
+    })?;
     if !out.status.success() {
-        return Err(format!(
-            "`cargo {}` failed:\n{}",
-            args.join(" "),
-            String::from_utf8_lossy(&out.stderr).trim_end()
+        let stderr = String::from_utf8_lossy(&out.stderr).trim_end().to_string();
+        return Err((
+            format!("`cargo {}` failed:\n{stderr}", args.join(" ")),
+            stderr,
         ));
     }
-    String::from_utf8(out.stdout).map_err(|e| format!("cargo output is not UTF-8: {e}"))
+    String::from_utf8(out.stdout)
+        .map_err(|e| (format!("cargo output is not UTF-8: {e}"), String::new()))
+}
+
+fn run_cargo(args: &[&str], manifest: Option<&PathBuf>) -> Result<String, String> {
+    run_cargo_raw(args, manifest).map_err(|(message, _)| message)
 }
 
 fn host_triple() -> Result<String, String> {
@@ -235,6 +319,7 @@ pub fn render_json(findings: &[Finding], skipped: &[String]) -> String {
                 "package": f.package,
                 "message": f.message,
                 "fix": f.fix,
+                "features": f.features,
             })
         })
         .collect();
@@ -248,13 +333,15 @@ pub fn render_text(findings: &[Finding], skipped: &[String]) -> String {
     let mut out = String::new();
     for f in findings {
         out.push_str(&format!(
-            "{} [{}] {}: {}\n  fix: {}\n",
+            "{} [{}] {}: {}\n",
             f.level.as_str(),
             f.id,
             f.package,
-            f.message,
-            f.fix
+            f.message
         ));
+        if !f.fix.is_empty() {
+            out.push_str(&format!("  fix: {}\n", f.fix));
+        }
     }
     for s in skipped {
         out.push_str(&format!("skipped: {s}\n"));
@@ -278,18 +365,31 @@ pub fn run(opts: &Options) -> Result<i32, String> {
     if !check_font_source {
         skipped.push("font-source: only checked on macOS hosts".to_string());
     }
-    let findings = analyze(&packages, check_font_source, |pkg, krate, edges| {
-        let edge_kinds = match edges {
-            Edges::Normal => "normal,features",
-            Edges::WithDev => "normal,dev,features",
-        };
-        run_cargo(
-            &[
-                "tree", "-p", pkg, "-e", edge_kinds, "-i", krate, "--target", &host,
-            ],
-            manifest,
-        )
-    })?;
+    let findings = analyze(
+        &packages,
+        &host,
+        check_font_source,
+        opts.verbose,
+        |pkg, krate, edges| {
+            let edge_kinds = match edges {
+                Edges::Normal => "normal,features",
+                Edges::WithDev => "normal,dev,features",
+            };
+            run_cargo_raw(
+                &[
+                    "tree", "-p", pkg, "-e", edge_kinds, "-i", krate, "--target", &host,
+                ],
+                manifest,
+            )
+            .map_err(|(message, stderr)| {
+                if classify_tree_failure(&stderr) {
+                    TreeError::NotADependency
+                } else {
+                    TreeError::Failed(message)
+                }
+            })
+        },
+    )?;
     if opts.json {
         print!("{}", render_json(&findings, &skipped));
     } else {
@@ -311,14 +411,24 @@ mod tests {
     }
 
     fn analyze_fixture(case: &str) -> Vec<Finding> {
+        analyze_fixture_with(case, true, false)
+    }
+
+    fn analyze_fixture_with(case: &str, font_source: bool, verbose: bool) -> Vec<Finding> {
         let packages = parse_metadata(&captured(&format!("{case}.metadata.json"))).unwrap();
-        analyze(&packages, true, |_, krate, edges| {
-            let kind = match edges {
-                Edges::Normal => "normal",
-                Edges::WithDev => "dev",
-            };
-            Ok(captured(&format!("{case}.{krate}.{kind}.txt")))
-        })
+        analyze(
+            &packages,
+            "host",
+            font_source,
+            verbose,
+            |_, krate, edges| {
+                let kind = match edges {
+                    Edges::Normal => "normal",
+                    Edges::WithDev => "dev",
+                };
+                Ok(captured(&format!("{case}.{krate}.{kind}.txt")))
+            },
+        )
         .unwrap()
     }
 
@@ -379,41 +489,76 @@ mod tests {
     }
 
     #[test]
-    fn feature_split_lists_dev_only_features() {
+    fn feature_split_warns_on_dev_only_font_kit() {
         let findings = analyze_fixture("missing_font_kit");
-        let split = findings
-            .iter()
-            .find(|f| f.id == "feature-split" && f.message.starts_with("gpui_platform"))
-            .expect("gpui_platform split");
-        assert_eq!(split.level, Level::Warn);
-        let listed = split.message.split(". ").next().unwrap();
-        assert!(listed.contains("font-kit"), "{listed}");
-        assert!(listed.contains("test-support"), "{listed}");
+        let warns: Vec<_> = findings.iter().filter(|f| f.level == Level::Warn).collect();
+        assert_eq!(warns.len(), 1, "{findings:?}");
+        assert_eq!(warns[0].id, "feature-split");
+        assert_eq!(warns[0].features, ["font-kit"]);
+        assert!(warns[0].message.contains("blank"), "{}", warns[0].message);
+        assert!(warns[0].fix.contains("font-kit"), "{}", warns[0].fix);
     }
 
     #[test]
-    fn feature_split_excludes_features_the_binary_has() {
-        let ok = analyze_fixture("ok");
-        let split = ok
+    fn ok_fixture_has_no_warnings_or_errors() {
+        let findings = analyze_fixture("ok");
+        assert!(findings.is_empty(), "{findings:?}");
+    }
+
+    #[test]
+    fn verbose_lists_all_dev_only_features_as_info() {
+        let quiet = analyze_fixture_with("ok", true, false);
+        assert!(quiet.iter().all(|f| f.level != Level::Info));
+        let findings = analyze_fixture_with("ok", true, true);
+        let info = findings
             .iter()
-            .find(|f| f.id == "feature-split" && f.message.starts_with("gpui_platform"))
-            .expect("test-support is dev-only even in the ok case");
-        let listed = split.message.split(". ").next().unwrap();
-        assert!(!listed.contains("font-kit"), "{listed}");
+            .find(|f| f.level == Level::Info && f.package == "doctor_fixture_ok")
+            .expect("info finding");
+        assert!(info.features.iter().any(|f| f == "test-support"));
+        assert!(!info.features.iter().any(|f| f == "font-kit"));
+        assert!(findings.iter().all(|f| f.level == Level::Info));
+    }
+
+    #[test]
+    fn missing_dependency_for_host_is_skipped_not_fatal() {
+        let packages = parse_metadata(&captured("ok.metadata.json")).unwrap();
+        let findings = analyze(
+            &packages,
+            "x86_64-unknown-linux-gnu",
+            true,
+            false,
+            |_, _, _| Err(TreeError::NotADependency),
+        )
+        .unwrap();
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].level, Level::Info);
+        assert_eq!(
+            findings[0].message,
+            "skipped doctor_fixture_ok: gpui_platform not a dependency on x86_64-unknown-linux-gnu"
+        );
+    }
+
+    #[test]
+    fn other_tree_failures_stay_fatal() {
+        let packages = parse_metadata(&captured("ok.metadata.json")).unwrap();
+        let err = analyze(&packages, "h", true, false, |_, _, _| {
+            Err(TreeError::Failed("boom".into()))
+        })
+        .unwrap_err();
+        assert_eq!(err, "boom");
+    }
+
+    #[test]
+    fn classifies_cargo_tree_not_a_dependency_stderr() {
+        assert!(classify_tree_failure(
+            "error: package ID specification `gpui_platform` did not match any packages"
+        ));
+        assert!(!classify_tree_failure("error: failed to load manifest"));
     }
 
     #[test]
     fn font_source_skipped_when_not_checked() {
-        let packages = parse_metadata(&captured("missing_font_kit.metadata.json")).unwrap();
-        let findings = analyze(&packages, false, |_, krate, edges| {
-            let kind = if edges == Edges::Normal {
-                "normal"
-            } else {
-                "dev"
-            };
-            Ok(captured(&format!("missing_font_kit.{krate}.{kind}.txt")))
-        })
-        .unwrap();
+        let findings = analyze_fixture_with("missing_font_kit", false, false);
         assert!(findings.iter().all(|f| f.id != "font-source"));
     }
 
@@ -426,7 +571,7 @@ mod tests {
         ))
         .unwrap();
         let first = &v["findings"][0];
-        for key in ["id", "level", "package", "message", "fix"] {
+        for key in ["id", "level", "package", "message", "fix", "features"] {
             assert!(first.get(key).is_some(), "missing {key}");
         }
         assert_eq!(v["skipped"][0], "font-source: only checked on macOS hosts");
@@ -449,6 +594,7 @@ mod tests {
                     .join("Cargo.toml"),
             ),
             json: true,
+            verbose: false,
         })
     }
 
@@ -470,6 +616,7 @@ mod tests {
         let bad = run(&Options {
             manifest_path: Some("/nonexistent/Cargo.toml".into()),
             json: false,
+            verbose: false,
         });
         assert!(bad.is_err());
     }
