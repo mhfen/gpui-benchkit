@@ -11,3 +11,8 @@ bench = ["gpui/bench-support", "gpui_platform/bench-support"]
 [dependencies]
 gpui.workspace = true
 gpui_platform.workspace = true
+
+[[bench]]
+name = "demo"
+harness = false
+required-features = ["bench"]

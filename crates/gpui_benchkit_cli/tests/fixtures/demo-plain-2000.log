@@ -1,0 +1,91 @@
+   Compiling gpui_benchkit v0.1.0 (/Users/matthewfender/repos/gpui-benchkit/crates/gpui_benchkit)
+    Finished `bench` profile [optimized] target(s) in 3.35s
+     Running benches/demo.rs (target/release/build/gpui_benchkit/403fa25c4108700f/out/demo-403fa25c4108700f)
+Gnuplot not found, using plotters backend
+benchmark metric "branch misses" unavailable on this machine: macOS exposes only instructions and cycles without root; branch-misses needs kperf
+benchmark metric "cache misses" unavailable on this machine: macOS exposes only instructions and cycles without root; cache-misses needs kperf
+benchmark metric "foreground context switches" unavailable on this machine: getrusage statistics for the calling thread need RUSAGE_THREAD, which only Linux provides
+Benchmarking Demo/scenario/plain-2000
+Benchmarking Demo/scenario/plain-2000: Warming up for 500.00 ms
+scene stats Demo/plain-2000: batches=1, primitives=2000 PrimitiveCounts { quads: 2000, shadows: 0, paths: 0, underlines: 0, monochrome_sprites: 0, subpixel_sprites: 0, polychrome_sprites: 0, surfaces: 0, native_views: 0 }
+scene stats Demo/plain-2000: batches=1, primitives=2000 PrimitiveCounts { quads: 2000, shadows: 0, paths: 0, underlines: 0, monochrome_sprites: 0, subpixel_sprites: 0, polychrome_sprites: 0, surfaces: 0, native_views: 0 }
+scene stats Demo/plain-2000: batches=1, primitives=2000 PrimitiveCounts { quads: 2000, shadows: 0, paths: 0, underlines: 0, monochrome_sprites: 0, subpixel_sprites: 0, polychrome_sprites: 0, surfaces: 0, native_views: 0 }
+scene stats Demo/plain-2000: batches=1, primitives=2000 PrimitiveCounts { quads: 2000, shadows: 0, paths: 0, underlines: 0, monochrome_sprites: 0, subpixel_sprites: 0, polychrome_sprites: 0, surfaces: 0, native_views: 0 }
+scene stats Demo/plain-2000: batches=1, primitives=2000 PrimitiveCounts { quads: 2000, shadows: 0, paths: 0, underlines: 0, monochrome_sprites: 0, subpixel_sprites: 0, polychrome_sprites: 0, surfaces: 0, native_views: 0 }
+scene stats Demo/plain-2000: batches=1, primitives=2000 PrimitiveCounts { quads: 2000, shadows: 0, paths: 0, underlines: 0, monochrome_sprites: 0, subpixel_sprites: 0, polychrome_sprites: 0, surfaces: 0, native_views: 0 }
+scene stats Demo/plain-2000: batches=1, primitives=2000 PrimitiveCounts { quads: 2000, shadows: 0, paths: 0, underlines: 0, monochrome_sprites: 0, subpixel_sprites: 0, polychrome_sprites: 0, surfaces: 0, native_views: 0 }
+scene stats Demo/plain-2000: batches=1, primitives=2000 PrimitiveCounts { quads: 2000, shadows: 0, paths: 0, underlines: 0, monochrome_sprites: 0, subpixel_sprites: 0, polychrome_sprites: 0, surfaces: 0, native_views: 0 }
+scene stats Demo/plain-2000: batches=1, primitives=2000 PrimitiveCounts { quads: 2000, shadows: 0, paths: 0, underlines: 0, monochrome_sprites: 0, subpixel_sprites: 0, polychrome_sprites: 0, surfaces: 0, native_views: 0 }
+scene stats Demo/plain-2000: batches=1, primitives=2000 PrimitiveCounts { quads: 2000, shadows: 0, paths: 0, underlines: 0, monochrome_sprites: 0, subpixel_sprites: 0, polychrome_sprites: 0, surfaces: 0, native_views: 0 }
+Benchmarking Demo/scenario/plain-2000: Collecting 10 samples in estimated 2.0193 s (3520 iterations)
+scene stats Demo/plain-2000: batches=1, primitives=2000 PrimitiveCounts { quads: 2000, shadows: 0, paths: 0, underlines: 0, monochrome_sprites: 0, subpixel_sprites: 0, polychrome_sprites: 0, surfaces: 0, native_views: 0 }
+scene stats Demo/plain-2000: batches=1, primitives=2000 PrimitiveCounts { quads: 2000, shadows: 0, paths: 0, underlines: 0, monochrome_sprites: 0, subpixel_sprites: 0, polychrome_sprites: 0, surfaces: 0, native_views: 0 }
+scene stats Demo/plain-2000: batches=1, primitives=2000 PrimitiveCounts { quads: 2000, shadows: 0, paths: 0, underlines: 0, monochrome_sprites: 0, subpixel_sprites: 0, polychrome_sprites: 0, surfaces: 0, native_views: 0 }
+scene stats Demo/plain-2000: batches=1, primitives=2000 PrimitiveCounts { quads: 2000, shadows: 0, paths: 0, underlines: 0, monochrome_sprites: 0, subpixel_sprites: 0, polychrome_sprites: 0, surfaces: 0, native_views: 0 }
+scene stats Demo/plain-2000: batches=1, primitives=2000 PrimitiveCounts { quads: 2000, shadows: 0, paths: 0, underlines: 0, monochrome_sprites: 0, subpixel_sprites: 0, polychrome_sprites: 0, surfaces: 0, native_views: 0 }
+scene stats Demo/plain-2000: batches=1, primitives=2000 PrimitiveCounts { quads: 2000, shadows: 0, paths: 0, underlines: 0, monochrome_sprites: 0, subpixel_sprites: 0, polychrome_sprites: 0, surfaces: 0, native_views: 0 }
+scene stats Demo/plain-2000: batches=1, primitives=2000 PrimitiveCounts { quads: 2000, shadows: 0, paths: 0, underlines: 0, monochrome_sprites: 0, subpixel_sprites: 0, polychrome_sprites: 0, surfaces: 0, native_views: 0 }
+scene stats Demo/plain-2000: batches=1, primitives=2000 PrimitiveCounts { quads: 2000, shadows: 0, paths: 0, underlines: 0, monochrome_sprites: 0, subpixel_sprites: 0, polychrome_sprites: 0, surfaces: 0, native_views: 0 }
+scene stats Demo/plain-2000: batches=1, primitives=2000 PrimitiveCounts { quads: 2000, shadows: 0, paths: 0, underlines: 0, monochrome_sprites: 0, subpixel_sprites: 0, polychrome_sprites: 0, surfaces: 0, native_views: 0 }
+scene stats Demo/plain-2000: batches=1, primitives=2000 PrimitiveCounts { quads: 2000, shadows: 0, paths: 0, underlines: 0, monochrome_sprites: 0, subpixel_sprites: 0, polychrome_sprites: 0, surfaces: 0, native_views: 0 }
+Benchmarking Demo/scenario/plain-2000: Analyzing
+Demo/scenario/plain-2000
+                        time:   [570.10 µs 574.12 µs 580.54 µs]
+Found 1 outliers among 10 measurements (10.00%)
+  1 (10.00%) high severe
+GPUI bench report (all observed iterations): Demo/scenario/plain-2000
+  note: includes Criterion warmup/calibration
+  instructions per iteration: median 4.797 M instructions (min 4.744, max 4.803, samples 20)
+  foreground instructions per iteration: median 4.651 M instructions (min 4.641, max 4.733, samples 20)
+  cycles per iteration: median 1.882 M cycles (min 1.856, max 1.933, samples 20)
+  foreground cycles per iteration: median 1.773 M cycles (min 1.763, max 1.852, samples 20)
+  page faults per iteration: median 0.000 page faults (min 0.000, max 2.000, samples 20)
+  allocations per iteration: median 7.102 allocations (min 7.031, max 8.000, samples 20)
+  foreground allocations per iteration: median 7.102 allocations (min 7.031, max 8.000, samples 20)
+  allocated bytes per iteration: median 878.688 bytes (min 544.000, max 1373.056, samples 20)
+  IPC: median 2.548 (min 2.470, max 2.562, samples 20)
+  foreground share of instructions: median 0.969 (min 0.969, max 0.998, samples 20)
+  window dirty-to-draw:
+    samples: 4543
+    mean: 0.552ms
+    p50: 0.549ms
+    p90: 0.568ms
+    p95: 0.574ms
+    p99: 0.592ms
+    max: 1.019ms
+    frame budget overruns total: 0
+    frame budget overruns max: 0
+  window draw:
+    samples: 4543
+    mean: 0.552ms
+    p50: 0.549ms
+    p90: 0.567ms
+    p95: 0.573ms
+    p99: 0.590ms
+    max: 1.018ms
+    frame budget overruns total: 0
+    frame budget overruns max: 0
+  GPU frame time:
+    samples: 4543
+    mean: 0.248ms
+    p50: 0.247ms
+    p90: 0.249ms
+    p95: 0.250ms
+    p99: 0.260ms
+    max: 1.033ms
+    frame budget overruns total: 0
+    frame budget overruns max: 0
+  invalidations per frame: mean 1.00, max 1
+  foreground executor work (task polls, actions, input dispatch):
+    note: excludes window draw/present, reported separately above
+    total: 2485.270ms
+    samples: 4543
+    mean: 0.547ms
+    p50: 0.544ms
+    p90: 0.563ms
+    p95: 0.568ms
+    p99: 0.584ms
+    max: 1.006ms
+    frame budget overruns total: 0
+    frame budget overruns max: 0
+

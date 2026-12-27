@@ -23,6 +23,24 @@ pub fn at_least(actual: u64, target: u64, percent: u32) -> bool {
     u128::from(actual) * 100 >= u128::from(target) * u128::from(percent)
 }
 
+/// Runtime hint for gpui#1205: an entity that splits into many quads costs far more than it looks.
+#[cfg(feature = "bench")]
+pub fn quads_per_entity(
+    stats: &crate::view::SceneStats,
+    entities: u64,
+    max: f32,
+) -> Result<(), String> {
+    let quads = stats.primitives.get("quads").copied().unwrap_or(0);
+    let per_entity = quads as f32 / entities.max(1) as f32;
+    if per_entity <= max {
+        return Ok(());
+    }
+    Err(format!(
+        "{quads} quads for {entities} entities ({per_entity:.2} per entity, max {max}); \
+         borders or per-side colors split quads, see gpui#1205"
+    ))
+}
+
 /// Update-push cadence: pushes per frame between the first and last push.
 #[derive(Debug, Clone)]
 pub struct Cadence {

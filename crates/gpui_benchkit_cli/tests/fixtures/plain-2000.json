@@ -1,0 +1,1 @@
+{"schema":1,"run_id":"1798413925424726000","group":"Demo","scenario":"plain-2000","frames":4543,"excluded_ns":0,"invocations":20,"primitives":{"monochrome_sprites":0,"native_views":0,"paths":0,"polychrome_sprites":0,"quads":2000,"shadows":0,"subpixel_sprites":0,"surfaces":0,"underlines":0},"cadence":null,"checks":["validate_pre","validate_post"]}
