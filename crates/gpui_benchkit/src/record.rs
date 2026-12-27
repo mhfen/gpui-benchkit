@@ -63,29 +63,28 @@ pub fn record(rec: ScenarioRecord) -> io::Result<PathBuf> {
 }
 
 pub fn record_in(target: &Path, rec: ScenarioRecord) -> io::Result<PathBuf> {
-    let json = {
-        let mut map = ACCUMULATED.lock().unwrap_or_else(|e| e.into_inner());
-        let entry = map
-            .entry((rec.group.clone(), rec.scenario.clone()))
-            .or_insert_with(|| ScenarioRecord {
-                invocations: 0,
-                frames: 0,
-                excluded_ns: 0,
-                primitives: BTreeMap::new(),
-                cadence: None,
-                checks: Vec::new(),
-                ..rec.clone()
-            });
-        merge_into(entry, &rec);
-        to_json(entry)
-    };
-
     let dir = target.join("benchkit").join(&rec.group);
-    fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{}.json", rec.scenario));
     let tmp = dir.join(format!("{}.json.tmp", rec.scenario));
+
+    // The lock is held through the write so snapshots reach disk in merge order.
+    let mut map = ACCUMULATED.lock().unwrap_or_else(|e| e.into_inner());
+    let entry = map
+        .entry((rec.group.clone(), rec.scenario.clone()))
+        .or_insert_with(|| ScenarioRecord {
+            invocations: 0,
+            frames: 0,
+            excluded_ns: 0,
+            primitives: BTreeMap::new(),
+            cadence: None,
+            checks: Vec::new(),
+            ..rec.clone()
+        });
+    merge_into(entry, &rec);
     let mut text = String::new();
-    json.write(&mut text);
+    to_json(entry).write(&mut text);
+
+    fs::create_dir_all(&dir)?;
     fs::write(&tmp, text)?;
     fs::rename(&tmp, &path)?;
     Ok(path)
@@ -220,6 +219,29 @@ mod tests {
             text.contains("\"cadence\":{\"pushes\":8,\"span\":8,\"ratio\":1,\"ok\":true}"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn record_concurrent_same_key() {
+        let dir = temp("concurrent");
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let dir = dir.clone();
+                std::thread::spawn(move || {
+                    (0..10)
+                        .map(|_| record_in(&dir, rec("g", "concurrent", 2)))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        for h in handles {
+            for r in h.join().unwrap() {
+                r.unwrap();
+            }
+        }
+        let text = fs::read_to_string(dir.join("benchkit/g/concurrent.json")).unwrap();
+        assert!(text.contains("\"frames\":160"), "{text}");
+        assert!(text.contains("\"invocations\":80"), "{text}");
     }
 
     #[test]
