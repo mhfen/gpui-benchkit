@@ -1667,6 +1667,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gpui_benchkit_cli"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "gpui_derive_refineable"
 version = "0.3.0"
 source = "git+https://github.com/zed-industries/gpui?rev=dae5f99965b8da7f845223060411f6ad9058de72#dae5f99965b8da7f845223060411f6ad9058de72"

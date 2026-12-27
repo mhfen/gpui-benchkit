@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/gpui_benchkit"]
+members = ["crates/gpui_benchkit", "crates/gpui_benchkit_cli"]
 
 [workspace.package]
 version = "0.1.0"
