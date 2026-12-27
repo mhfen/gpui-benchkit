@@ -62,27 +62,74 @@ pub fn record(rec: ScenarioRecord) -> io::Result<PathBuf> {
     record_in(&target_dir()?, rec)
 }
 
-pub fn record_in(target: &Path, rec: ScenarioRecord) -> io::Result<PathBuf> {
-    let dir = target.join("benchkit").join(&rec.group);
-    let path = dir.join(format!("{}.json", rec.scenario));
-    let tmp = dir.join(format!("{}.json.tmp", rec.scenario));
+/// Failure markers per scenario; always locked after `ACCUMULATED`.
+static FAILED: Mutex<BTreeMap<Key, (String, String)>> = Mutex::new(BTreeMap::new());
 
+fn blank(rec: &ScenarioRecord) -> ScenarioRecord {
+    ScenarioRecord {
+        invocations: 0,
+        frames: 0,
+        excluded_ns: 0,
+        primitives: BTreeMap::new(),
+        cadence: None,
+        checks: Vec::new(),
+        ..rec.clone()
+    }
+}
+
+pub fn record_in(target: &Path, rec: ScenarioRecord) -> io::Result<PathBuf> {
     // The lock is held through the write so snapshots reach disk in merge order.
     let mut map = ACCUMULATED.lock().unwrap_or_else(|e| e.into_inner());
-    let entry = map
-        .entry((rec.group.clone(), rec.scenario.clone()))
-        .or_insert_with(|| ScenarioRecord {
-            invocations: 0,
-            frames: 0,
-            excluded_ns: 0,
-            primitives: BTreeMap::new(),
-            cadence: None,
-            checks: Vec::new(),
-            ..rec.clone()
-        });
+    let key = (rec.group.clone(), rec.scenario.clone());
+    let entry = map.entry(key.clone()).or_insert_with(|| blank(&rec));
     merge_into(entry, &rec);
+    let failed = FAILED.lock().unwrap_or_else(|e| e.into_inner());
+    write_side(target, entry, failed.get(&key))
+}
+
+pub fn mark_failed(group: &str, scenario: &str, check: &str, detail: &str) -> io::Result<PathBuf> {
+    mark_failed_in(&target_dir()?, group, scenario, check, detail)
+}
+
+/// Rewrites the side file with a `failed` marker that later records never clear.
+pub fn mark_failed_in(
+    target: &Path,
+    group: &str,
+    scenario: &str,
+    check: &str,
+    detail: &str,
+) -> io::Result<PathBuf> {
+    let mut map = ACCUMULATED.lock().unwrap_or_else(|e| e.into_inner());
+    let key = (group.to_string(), scenario.to_string());
+    let mut failed = FAILED.lock().unwrap_or_else(|e| e.into_inner());
+    // The first failure is the one kept.
+    let marker = failed
+        .entry(key.clone())
+        .or_insert_with(|| (check.to_string(), detail.to_string()))
+        .clone();
+    let entry = map.entry(key).or_insert_with(|| ScenarioRecord {
+        group: group.to_string(),
+        scenario: scenario.to_string(),
+        frames: 0,
+        excluded_ns: 0,
+        primitives: BTreeMap::new(),
+        cadence: None,
+        checks: Vec::new(),
+        invocations: 0,
+    });
+    write_side(target, entry, Some(&marker))
+}
+
+fn write_side(
+    target: &Path,
+    entry: &ScenarioRecord,
+    failed: Option<&(String, String)>,
+) -> io::Result<PathBuf> {
+    let dir = target.join("benchkit").join(&entry.group);
+    let path = dir.join(format!("{}.json", entry.scenario));
+    let tmp = dir.join(format!("{}.json.tmp", entry.scenario));
     let mut text = String::new();
-    to_json(entry).write(&mut text);
+    to_json(entry, failed).write(&mut text);
 
     fs::create_dir_all(&dir)?;
     fs::write(&tmp, text)?;
@@ -111,7 +158,7 @@ fn merge_into(acc: &mut ScenarioRecord, rec: &ScenarioRecord) {
     }
 }
 
-fn to_json(rec: &ScenarioRecord) -> Json {
+fn to_json(rec: &ScenarioRecord, failed: Option<&(String, String)>) -> Json {
     let cadence = match &rec.cadence {
         None => Json::Null,
         Some(c) => Json::Obj(vec![
@@ -124,7 +171,7 @@ fn to_json(rec: &ScenarioRecord) -> Json {
             ("ok".into(), c.ok().map_or(Json::Null, Json::Bool)),
         ]),
     };
-    Json::Obj(vec![
+    let mut fields = vec![
         ("schema".into(), Json::Int(1)),
         ("run_id".into(), Json::Str(run_id().to_string())),
         ("group".into(), Json::Str(rec.group.clone())),
@@ -146,7 +193,17 @@ fn to_json(rec: &ScenarioRecord) -> Json {
             "checks".into(),
             Json::Arr(rec.checks.iter().map(|c| Json::Str((*c).into())).collect()),
         ),
-    ])
+    ];
+    if let Some((check, detail)) = failed {
+        fields.push((
+            "failed".into(),
+            Json::Obj(vec![
+                ("check".into(), Json::Str(check.clone())),
+                ("detail".into(), Json::Str(detail.clone())),
+            ]),
+        ));
+    }
+    Json::Obj(fields)
 }
 
 #[cfg(test)]
@@ -184,6 +241,40 @@ mod tests {
         assert!(text.contains("\"checks\":[\"quads\"]"), "{text}");
         let id = format!("\"run_id\":\"{}\"", run_id());
         assert!(text.contains(&id), "{text}");
+    }
+
+    #[test]
+    fn mark_failed_survives_later_records() {
+        let dir = temp("failed");
+        record_in(&dir, rec("g", "failed", 3)).unwrap();
+        let text = fs::read_to_string(
+            mark_failed_in(&dir, "g", "failed", "validate_post", "only \"1\" quad").unwrap(),
+        )
+        .unwrap();
+        assert!(
+            text.contains(
+                "\"failed\":{\"check\":\"validate_post\",\"detail\":\"only \\\"1\\\" quad\"}"
+            ),
+            "{text}"
+        );
+        let path = record_in(&dir, rec("g", "failed", 4)).unwrap();
+        let text = fs::read_to_string(path).unwrap();
+        assert!(
+            text.contains("\"failed\":{\"check\":\"validate_post\""),
+            "{text}"
+        );
+        assert!(text.contains("\"frames\":7"), "{text}");
+    }
+
+    #[test]
+    fn mark_failed_without_prior_record_writes_file() {
+        let dir = temp("failed-fresh");
+        let path = mark_failed_in(&dir, "g", "fresh", "validate_pre", "x").unwrap();
+        let text = fs::read_to_string(path).unwrap();
+        assert!(
+            text.contains("\"frames\":0") && text.contains("\"failed\""),
+            "{text}"
+        );
     }
 
     #[test]

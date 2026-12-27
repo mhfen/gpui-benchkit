@@ -7,7 +7,7 @@ use gpui::{px, size, BenchAppContext, Context, Render, Window};
 use crate::check::CheckError;
 use crate::clock::VirtualClock;
 use crate::exclude::Excluded;
-use crate::record::{record, ScenarioRecord};
+use crate::record::{mark_failed, mark_failed_in, record, ScenarioRecord};
 
 #[derive(Debug, Clone)]
 pub struct ScenarioSpec {
@@ -63,13 +63,39 @@ impl From<PrimitiveCounts> for SceneStats {
     }
 }
 
-fn fail(spec: &ScenarioSpec, check: &'static str, detail: String) -> ! {
-    let err = CheckError {
+/// Marks the scenario failed on disk and builds the error to panic with.
+fn fail_in(
+    target: Option<&std::path::Path>,
+    spec: &ScenarioSpec,
+    check: &'static str,
+    detail: String,
+) -> CheckError {
+    let marked = match target {
+        Some(t) => record_in_failed(t, spec, check, &detail),
+        None => mark_failed(spec.group, &spec.name, check, &detail).map(|_| ()),
+    };
+    let detail = match marked {
+        Ok(()) => detail,
+        Err(e) => format!("{detail} (also could not mark side file failed: {e})"),
+    };
+    CheckError {
         scenario: format!("{}/{}", spec.group, spec.name),
         check,
         detail,
-    };
-    panic!("{err}");
+    }
+}
+
+fn record_in_failed(
+    target: &std::path::Path,
+    spec: &ScenarioSpec,
+    check: &str,
+    detail: &str,
+) -> std::io::Result<()> {
+    mark_failed_in(target, spec.group, &spec.name, check, detail).map(|_| ())
+}
+
+fn fail(spec: &ScenarioSpec, check: &'static str, detail: String) -> ! {
+    panic!("{}", fail_in(None, spec, check, detail));
 }
 
 /// Builds the view, warms it up, validates the scene, measures, validates again, then records.
@@ -202,6 +228,22 @@ mod tests {
         let err = quads_per_entity(&quads(50_000), 10_000, 2.0).unwrap_err();
         assert!(err.contains("gpui#1205"), "{err}");
         assert!(quads_per_entity(&quads(10_000), 10_000, 2.0).is_ok());
+    }
+
+    #[test]
+    fn validate_failure_marks_side_file_and_reports() {
+        let dir = std::env::temp_dir().join(format!("benchkit-view-fail-{}", crate::run_id()));
+        let spec = ScenarioSpec::new("G", "bad");
+        let err = fail_in(Some(&dir), &spec, "validate_post", "too few".into());
+        assert_eq!(
+            err.to_string(),
+            "G/bad: check validate_post failed: too few"
+        );
+        let text = std::fs::read_to_string(dir.join("benchkit/G/bad.json")).unwrap();
+        assert!(
+            text.contains("\"failed\":{\"check\":\"validate_post\""),
+            "{text}"
+        );
     }
 
     #[test]
