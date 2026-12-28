@@ -99,13 +99,15 @@ The first measured tick is a baseline; the verdict needs `ceil(1 / tolerance)` p
 
 To enforce a frame-time budget, declare it with `.budget_ms(16.7)` (60 Hz). `report` fails the run when the p95 of gpui's per-frame `window dirty-to-draw` time exceeds it (exactly at budget passes). That histogram covers all observed iterations, including Criterion warmup and calibration, and is a real per-frame percentile, unlike `cpu_sample_p95_ms`. `report` still writes `results.json` (`frame_p95_ms`, and `budget` with `budget_ms`, `frame_p95_ms`, `ok`) and exits 1 naming the scenarios over budget. A budget with no `--log`, or a log without the histogram, is refused as unproven. `--test` runs do not enforce it.
 
+To see how cost grows with entity count, tag each scenario with `.scaling("canvas", entities)` (`entities > 0`); scenarios of one group and series form a curve. `report` takes each point's `cpu_excl_mean_ms` (mean frame time minus excluded work), sorts by entities, and prints the marginal ms per 1k entities for each consecutive segment to stderr. With three or more points it flags the series superlinear when the last slope exceeds the first by `--scaling-factor` (default 1.5; only when the first slope is positive). This is a warning: the exit code is unchanged. `results.json` gets a `scaling` array (`series`, `points`, `slopes_ms_per_1k`, `superlinear`, `factor`). A single-point series is listed without slopes; two scenarios with the same entities in one series are an error.
+
  Use `frame.exclude.time(|| ...)` to subtract setup work from CPU time (reported as `cpu_excl_*`). See `crates/gpui_benchkit/benches/demo.rs` for a complete example.
 
 ## CLI
 
 | Command | Purpose |
 | --- | --- |
-| `report [--target DIR] [--log FILE] [--out FILE] [--allow-mixed] [--no-git]` | Merge criterion, side files and the gpui stderr log into `results.json`. Refuses failed, mixed-run or stale scenarios, unproven declared cadences or budgets, over-budget scenarios (exit 1, results still written), side files of another schema, and `BENCH_MEASUREMENT` other than wall time. `--log` is needed for GPU time and allocations and must be the log of the same run (`bench_view` prints a run marker that `report` checks). Only blocks for reported scenarios are parsed, so a full log with other benches is fine. |
+| `report [--target DIR] [--log FILE] [--out FILE] [--allow-mixed] [--no-git] [--scaling-factor F]` | Merge criterion, side files and the gpui stderr log into `results.json`. Refuses failed, mixed-run or stale scenarios, unproven declared cadences or budgets, over-budget scenarios (exit 1, results still written), side files of another schema, and `BENCH_MEASUREMENT` other than wall time. `--log` is needed for GPU time and allocations and must be the log of the same run (`bench_view` prints a run marker that `report` checks). Only blocks for reported scenarios are parsed, so a full log with other benches is fine. |
 | `compare BASE NEW [--threshold PCT=5] [--noise-floor-ms MS=0.05] [--gpu] [--force]` | Gate CPU (excluded time removed) and allocations. Exit 0 no regression, 1 regression, 2 refused or invalid input. |
 | `doctor [--manifest-path P] [--json] [--verbose]` | Check the font source (error on macOS) and gpui features that fail silently. Exit 0 ok or warnings, 1 error, 2 cargo failed. |
 

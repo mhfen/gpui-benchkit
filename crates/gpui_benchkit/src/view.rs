@@ -25,6 +25,7 @@ pub struct ScenarioSpec {
     pub warmup_frames: u32,
     cadence: Option<(f32, f32)>,
     budget_ms: Option<f64>,
+    scaling: Option<(String, u64)>,
 }
 
 impl ScenarioSpec {
@@ -44,6 +45,7 @@ impl ScenarioSpec {
             warmup_frames: 300,
             cadence: None,
             budget_ms: None,
+            scaling: None,
         }
     }
 
@@ -64,6 +66,19 @@ impl ScenarioSpec {
             "ScenarioSpec::budget_ms: budget must be finite and positive, got {ms}"
         );
         self.budget_ms = Some(ms);
+        self
+    }
+
+    /// Places this scenario at `entities` on the curve `series`; scenarios of one group and series
+    /// form a curve. `report` prints the marginal ms per 1k entities per segment and flags a
+    /// superlinear one. Panics if `series` is empty or `entities` is 0.
+    pub fn scaling(mut self, series: impl Into<String>, entities: u64) -> Self {
+        let series = series.into();
+        assert!(
+            !series.is_empty() && entities > 0,
+            "ScenarioSpec::scaling: series must be non-empty and entities > 0, got `{series}`, {entities}"
+        );
+        self.scaling = Some((series, entities));
         self
     }
 }
@@ -300,6 +315,7 @@ pub fn bench_view<V: Render + 'static>(
         primitives: post.primitives,
         cadence,
         budget_ms: spec.budget_ms,
+        scaling: spec.scaling.clone(),
         checks,
         invocations: 1,
     };
@@ -394,6 +410,20 @@ mod tests {
         assert!(mode(&["demo-abc", "--test"]));
         assert!(!mode(&["demo-abc", "--bench"]));
         assert!(!mode(&["demo-abc", "--bench", "Demo/"]));
+    }
+
+    #[test]
+    fn scaling_is_declared_and_rejects_nonsense() {
+        assert_eq!(ScenarioSpec::new("G", "n").scaling, None);
+        assert_eq!(
+            ScenarioSpec::new("G", "n").scaling("canvas", 500).scaling,
+            Some(("canvas".to_string(), 500))
+        );
+        for (series, entities) in [("", 5), ("s", 0)] {
+            let r =
+                std::panic::catch_unwind(|| ScenarioSpec::new("G", "n").scaling(series, entities));
+            assert!(r.is_err(), "{series:?} {entities}");
+        }
     }
 
     #[test]

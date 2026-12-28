@@ -25,6 +25,8 @@ pub struct ScenarioRecord {
     pub cadence: Option<Cadence>,
     /// Declared per-frame budget in ms; `report` enforces it against gpui's dirty-to-draw p95.
     pub budget_ms: Option<f64>,
+    /// Scaling curve this scenario belongs to: `(series, entities)`.
+    pub scaling: Option<(String, u64)>,
     /// Names of the checks that ran.
     pub checks: Vec<&'static str>,
     /// Number of invocations merged into this record.
@@ -183,6 +185,7 @@ pub fn mark_failed_in(
         primitives: BTreeMap::new(),
         cadence: None,
         budget_ms: None,
+        scaling: None,
         checks: Vec::new(),
         invocations: 0,
     });
@@ -266,6 +269,18 @@ fn to_json(rec: &ScenarioRecord, failed: Option<&(String, String)>) -> Json {
             rec.budget_ms.map_or(Json::Null, Json::Num),
         ),
         (
+            "series".into(),
+            rec.scaling
+                .as_ref()
+                .map_or(Json::Null, |(s, _)| Json::Str(s.clone())),
+        ),
+        (
+            "entities".into(),
+            rec.scaling
+                .as_ref()
+                .map_or(Json::Null, |(_, e)| Json::Int((*e).into())),
+        ),
+        (
             "checks".into(),
             Json::Arr(rec.checks.iter().map(|c| Json::Str((*c).into())).collect()),
         ),
@@ -301,6 +316,7 @@ mod tests {
             primitives: BTreeMap::new(),
             cadence: None,
             budget_ms: None,
+            scaling: None,
             checks: vec!["quads"],
             invocations: 1,
         }
@@ -454,6 +470,21 @@ mod tests {
         assert!(text.contains("\"budget_ms\":16.7"), "{text}");
         let none = fs::read_to_string(record_in(&dir, rec("g", "nobudget", 1)).unwrap()).unwrap();
         assert!(none.contains("\"budget_ms\":null"), "{none}");
+    }
+
+    #[test]
+    fn scaling_is_written_and_survives_merging() {
+        let dir = temp("scaling");
+        let mut a = rec("g", "curve-500", 1);
+        a.scaling = Some(("canvas".into(), 500));
+        record_in(&dir, a.clone()).unwrap();
+        let text = fs::read_to_string(record_in(&dir, a).unwrap()).unwrap();
+        assert!(
+            text.contains("\"series\":\"canvas\",\"entities\":500"),
+            "{text}"
+        );
+        let none = fs::read_to_string(record_in(&dir, rec("g", "flat", 1)).unwrap()).unwrap();
+        assert!(none.contains("\"series\":null,\"entities\":null"), "{none}");
     }
 
     #[test]

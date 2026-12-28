@@ -7,15 +7,31 @@ use serde_json::{json, Value};
 
 use crate::criterion;
 use crate::results::{self, RESULTS_SCHEMA};
+use crate::scaling::{self, Sample};
 use crate::stderr::{self, StderrStats};
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Options {
     pub target: PathBuf,
     pub log: Option<PathBuf>,
     pub out: Option<PathBuf>,
     pub allow_mixed: bool,
     pub no_git: bool,
+    /// Last-segment slope over first-segment slope that flags a scaling series as superlinear.
+    pub scaling_factor: f64,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            target: PathBuf::new(),
+            log: None,
+            out: None,
+            allow_mixed: false,
+            no_git: false,
+            scaling_factor: scaling::DEFAULT_FACTOR,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -32,6 +48,7 @@ pub struct Outcome {
     /// Scenarios over their declared budget; their numbers are still written.
     pub over_budget: Vec<Failure>,
     pub warnings: Vec<String>,
+    pub scaling: Vec<scaling::Series>,
 }
 
 /// Side-file schema this report reads; written by `gpui_benchkit::record::SIDE_SCHEMA`.
@@ -54,6 +71,7 @@ struct Side {
     cadence: Option<DeclaredCadence>,
     cadence_raw: Value,
     budget_ms: Option<f64>,
+    scaling: Option<(String, u64)>,
     frames: u64,
     excluded_ns: f64,
     primitives: Value,
@@ -136,6 +154,28 @@ fn read_side(path: &Path) -> Result<Side, String> {
                 format!("{}: `budget_ms` must be a positive number", path.display())
             })?),
         };
+    let scaling = match (v.get("series"), v.get("entities")) {
+        (None | Some(Value::Null), None | Some(Value::Null)) => None,
+        (Some(series), Some(entities)) => {
+            let series = series.as_str().filter(|s| !s.is_empty());
+            let entities = entities.as_u64().filter(|e| *e > 0);
+            match (series, entities) {
+                (Some(s), Some(e)) => Some((s.to_string(), e)),
+                _ => {
+                    return Err(format!(
+                        "{}: `series` must be a non-empty string and `entities` a positive integer",
+                        path.display()
+                    ))
+                }
+            }
+        }
+        _ => {
+            return Err(format!(
+                "{}: `series` and `entities` must be set together",
+                path.display()
+            ))
+        }
+    };
     let failed = match v.get("failed") {
         None | Some(Value::Null) => None,
         Some(f) => {
@@ -151,6 +191,7 @@ fn read_side(path: &Path) -> Result<Side, String> {
         cadence,
         cadence_raw: v.get("cadence").cloned().unwrap_or(Value::Null),
         budget_ms,
+        scaling,
         frames: num_field("frames")? as u64,
         excluded_ns: num_field("excluded_ns")?,
         primitives: v.get("primitives").cloned().unwrap_or_else(|| json!({})),
@@ -278,6 +319,7 @@ pub fn build(opts: &Options) -> Result<Outcome, String> {
     let mut rows = Vec::new();
     let mut over_budget = Vec::new();
     let mut skipped = Vec::new();
+    let mut samples = Vec::new();
     for side in provable {
         let key = format!("{}/{}", side.group, side.name);
         let cpu = criterion::read(&criterion_dir, &side.group, &side.name)?;
@@ -348,6 +390,15 @@ pub fn build(opts: &Options) -> Result<Outcome, String> {
         } else {
             side.excluded_ns / side.frames as f64 / 1e6
         };
+        if let Some((series, entities)) = &side.scaling {
+            samples.push(Sample {
+                group: side.group.clone(),
+                series: series.clone(),
+                scenario: side.name.clone(),
+                entities: *entities,
+                frame_ms: cpu_mean_ms - excluded,
+            });
+        }
         rows.push(json!({
             "group": side.group,
             "name": side.name,
@@ -359,6 +410,7 @@ pub fn build(opts: &Options) -> Result<Outcome, String> {
             "cpu_excl_mean_ms": cpu_mean_ms - excluded,
             "frame_p95_ms": sourced(stats.frame_p95_ns.map(|ns| ns / 1e6)),
             "budget": budget,
+            "scaling": side.scaling.as_ref().map(|(series, entities)| json!({ "series": series, "entities": entities })),
             "gpu_mean_ms": sourced(stats.gpu_mean_ns.map(|ns| ns / 1e6)),
             "allocs_per_frame": sourced(stats.allocs_per_frame),
             "bytes_per_frame": sourced(stats.bytes_per_frame),
@@ -368,6 +420,7 @@ pub fn build(opts: &Options) -> Result<Outcome, String> {
         }));
     }
 
+    let scaling = scaling::analyze(samples, opts.scaling_factor)?;
     let created = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|e| format!("system clock before epoch: {e}"))?
@@ -388,6 +441,7 @@ pub fn build(opts: &Options) -> Result<Outcome, String> {
             "cpu_sample_p95_ms": "95th percentile (nearest rank) of criterion's per-sample mean frame time; each sample averages many frames, so this is not a frame-time percentile",
         },
         "scenarios": rows,
+        "scaling": scaling::to_json(&scaling, opts.scaling_factor),
         "skipped": skipped,
     });
     Ok(Outcome {
@@ -395,6 +449,7 @@ pub fn build(opts: &Options) -> Result<Outcome, String> {
         failures,
         over_budget,
         warnings,
+        scaling,
     })
 }
 
@@ -426,6 +481,7 @@ pub fn run(opts: &Options) -> Result<i32, String> {
     for f in &outcome.over_budget {
         eprintln!("over budget: {}: {}", f.scenario, f.detail);
     }
+    eprint!("{}", scaling::render(&outcome.scaling, opts.scaling_factor));
     let out = opts
         .out
         .clone()
@@ -864,6 +920,118 @@ mod tests {
             let (_root, o) = budgeted("budget-bad", bad);
             let err = build(&o).unwrap_err();
             assert!(err.contains("budget_ms"), "{bad}: {err}");
+        }
+    }
+
+    fn set_scaling(root: &Path, scenario: &str, series: &str, entities: &str) {
+        let path = root.join(format!("target/benchkit/Demo/{scenario}.json"));
+        let text = fs::read_to_string(&path).unwrap();
+        let with = format!("\"invocations\":2,\"series\":{series},\"entities\":{entities},");
+        fs::write(path, text.replace("\"invocations\":2,", &with)).unwrap();
+    }
+
+    // Mean frame time per scenario is (mean_ns - 0.5ms excluded) with write_criterion's mean.
+    fn curve(name: &str, points: &[(&str, u64, f64)]) -> (PathBuf, Options) {
+        let root = workspace(name);
+        for (scenario, entities, mean_ns) in points {
+            side(&root, scenario, "1", false);
+            set_scaling(&root, scenario, "\"canvas\"", &entities.to_string());
+            write_criterion(
+                &root.join("target/criterion"),
+                "Demo",
+                "scenario",
+                scenario,
+                *mean_ns,
+            );
+        }
+        let o = opts(&root);
+        (root, o)
+    }
+
+    #[test]
+    fn report_writes_scaling_series_from_excluded_mean() {
+        // 0.5ms/frame excluded: frame_ms = mean - 0.5.
+        let (_root, o) = curve(
+            "scaling-quad",
+            &[
+                ("n3", 3000, 9.5e6),
+                ("n1", 1000, 1.5e6),
+                ("n2", 2000, 4.5e6),
+            ],
+        );
+        let out = build(&o).unwrap();
+        let s = &out.results["scaling"][0];
+        assert_eq!(
+            (s["group"].as_str(), s["series"].as_str()),
+            (Some("Demo"), Some("canvas"))
+        );
+        let entities: Vec<_> = s["points"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["entities"].as_u64().unwrap())
+            .collect();
+        assert_eq!(entities, [1000, 2000, 3000]);
+        assert_eq!(s["points"][0]["frame_ms"], 1.0);
+        assert_eq!(s["slopes_ms_per_1k"], json!([3.0, 5.0]));
+        assert_eq!(s["superlinear"], true);
+        assert_eq!(s["factor"], 1.5);
+        assert_eq!(
+            out.results["scenarios"][0]["scaling"],
+            json!({"series": "canvas", "entities": 1000})
+        );
+        assert!(out.failures.is_empty() && out.over_budget.is_empty());
+    }
+
+    #[test]
+    fn report_scaling_factor_option_changes_the_flag() {
+        let (_root, mut o) = curve(
+            "scaling-factor",
+            &[
+                ("n1", 1000, 1.5e6),
+                ("n2", 2000, 4.5e6),
+                ("n3", 3000, 9.5e6),
+            ],
+        );
+        o.scaling_factor = 2.0;
+        let out = build(&o).unwrap();
+        assert_eq!(out.results["scaling"][0]["superlinear"], false);
+        assert_eq!(out.results["scaling"][0]["factor"], 2.0);
+    }
+
+    #[test]
+    fn report_without_scaling_has_empty_scaling_array() {
+        let root = workspace("scaling-none");
+        side(&root, "a", "1", false);
+        crit(&root, "a");
+        let out = build(&opts(&root)).unwrap();
+        assert_eq!(out.results["scaling"], json!([]));
+        assert_eq!(out.results["scenarios"][0]["scaling"], Value::Null);
+    }
+
+    #[test]
+    fn report_refuses_duplicate_entities_in_a_series() {
+        let (_root, o) = curve("scaling-dup", &[("a", 1000, 1e6), ("b", 1000, 2e6)]);
+        let err = build(&o).unwrap_err();
+        assert!(err.contains("Demo/canvas") && err.contains("1000"), "{err}");
+    }
+
+    #[test]
+    fn report_rejects_malformed_scaling_fields() {
+        for (series, entities) in [
+            ("\"s\"", "0"),
+            ("\"\"", "5"),
+            ("\"s\"", "null"),
+            ("null", "5"),
+            ("\"s\"", "\"5\""),
+            ("\"s\"", "-3"),
+        ] {
+            let root = workspace("scaling-bad");
+            side(&root, "a", "1", false);
+            set_scaling(&root, "a", series, entities);
+            crit(&root, "a");
+            let err = build(&opts(&root)).unwrap_err();
+            assert!(err.contains("series"), "{series} {entities}: {err}");
         }
     }
 }

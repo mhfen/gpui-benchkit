@@ -3,17 +3,21 @@ mod criterion;
 mod doctor;
 mod report;
 mod results;
+mod scaling;
 mod stderr;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: gpui-benchkit report [--target DIR] [--log FILE] [--out FILE] [--allow-mixed] [--no-git]
+                              [--scaling-factor F=1.5]
        gpui-benchkit compare BASE NEW [--threshold PCT=5] [--noise-floor-ms MS=0.05] [--gpu] [--force]
        gpui-benchkit doctor [--manifest-path P] [--json] [--verbose]
 
   --allow-mixed  accept side files from different runs; per-scenario staleness is still
                  checked, but old criterion data newer than its own side file is reported as is
+  --scaling-factor  flag a scaling series (ScenarioSpec::scaling) as superlinear when its last
+                 ms-per-1k-entities slope exceeds the first by this factor; a warning, exit code unchanged
   compare exit codes: 0 no regression, 1 regression, 2 refused or invalid input
   doctor exit codes: 0 no errors (warnings allowed), 1 error finding, 2 cargo failed or bad input";
 
@@ -38,6 +42,16 @@ fn parse_report_args(
             "--out" => opts.out = Some(value("--out")?),
             "--allow-mixed" => opts.allow_mixed = true,
             "--no-git" => opts.no_git = true,
+            "--scaling-factor" => {
+                let raw = args
+                    .next()
+                    .ok_or_else(|| format!("--scaling-factor needs a value\n{USAGE}"))?;
+                opts.scaling_factor = raw
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|f| f.is_finite() && *f > 0.)
+                    .ok_or_else(|| format!("--scaling-factor `{raw}` must be a positive number"))?;
+            }
             "--help" | "-h" => return Ok(None),
             other => return Err(format!("unknown argument `{other}`\n{USAGE}")),
         }
@@ -148,6 +162,25 @@ mod tests {
             .map(|a| a.to_string())
             .collect::<Vec<_>>()
             .into_iter()
+    }
+
+    #[test]
+    fn report_args_parse_scaling_factor() {
+        let o = parse_report_args(args(&[])).unwrap().unwrap();
+        assert_eq!(o.scaling_factor, 1.5);
+        let o = parse_report_args(args(&["--scaling-factor", "2.25", "--no-git"]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(o.scaling_factor, 2.25);
+        for bad in [
+            &["--scaling-factor"][..],
+            &["--scaling-factor", "x"],
+            &["--scaling-factor", "0"],
+            &["--scaling-factor", "-1"],
+            &["--scaling-factor", "inf"],
+        ] {
+            assert!(parse_report_args(args(bad)).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
