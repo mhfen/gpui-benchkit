@@ -29,11 +29,13 @@ pub struct Failure {
 pub struct Outcome {
     pub results: Value,
     pub failures: Vec<Failure>,
+    /// Scenarios over their declared budget; their numbers are still written.
+    pub over_budget: Vec<Failure>,
     pub warnings: Vec<String>,
 }
 
 /// Side-file schema this report reads; written by `gpui_benchkit::record::SIDE_SCHEMA`.
-const SIDE_SCHEMA: u64 = 2;
+const SIDE_SCHEMA: u64 = 3;
 /// The only measurement whose primary metric is time, which the `*_ms` fields assume.
 const WALL_TIME: &str = "wall-time";
 
@@ -51,6 +53,7 @@ struct Side {
     measurement: String,
     cadence: Option<DeclaredCadence>,
     cadence_raw: Value,
+    budget_ms: Option<f64>,
     frames: u64,
     excluded_ns: f64,
     primitives: Value,
@@ -126,6 +129,13 @@ fn read_side(path: &Path) -> Result<Side, String> {
             })
         }
     };
+    let budget_ms =
+        match v.get("budget_ms") {
+            None | Some(Value::Null) => None,
+            Some(b) => Some(b.as_f64().filter(|b| *b > 0.).ok_or_else(|| {
+                format!("{}: `budget_ms` must be a positive number", path.display())
+            })?),
+        };
     let failed = match v.get("failed") {
         None | Some(Value::Null) => None,
         Some(f) => {
@@ -140,6 +150,7 @@ fn read_side(path: &Path) -> Result<Side, String> {
         measurement: str_field("measurement")?,
         cadence,
         cadence_raw: v.get("cadence").cloned().unwrap_or(Value::Null),
+        budget_ms,
         frames: num_field("frames")? as u64,
         excluded_ns: num_field("excluded_ns")?,
         primitives: v.get("primitives").cloned().unwrap_or_else(|| json!({})),
@@ -265,6 +276,7 @@ pub fn build(opts: &Options) -> Result<Outcome, String> {
 
     let criterion_dir = opts.target.join("criterion");
     let mut rows = Vec::new();
+    let mut over_budget = Vec::new();
     let mut skipped = Vec::new();
     for side in provable {
         let key = format!("{}/{}", side.group, side.name);
@@ -299,6 +311,37 @@ pub fn build(opts: &Options) -> Result<Outcome, String> {
             }
             (None, None) => StderrStats::default(),
         };
+        let budget = match side.budget_ms {
+            None => Value::Null,
+            Some(budget_ms) => match stats.frame_p95_ns {
+                None => {
+                    failures.push(Failure {
+                        scenario: key,
+                        check: "budget".into(),
+                        detail: format!(
+                            "declared {budget_ms} ms but unproven: no `window dirty-to-draw` p95 \
+                             (pass the run's stderr with --log)"
+                        ),
+                    });
+                    continue;
+                }
+                Some(p95_ns) => {
+                    // gpui prints microsecond precision; compare there so 16.7 vs 16.700ms is equal.
+                    let ok = p95_ns.round() <= (budget_ms * 1e6).round();
+                    if !ok {
+                        over_budget.push(Failure {
+                            scenario: key.clone(),
+                            check: "budget".into(),
+                            detail: format!(
+                                "p95 frame time {:.3} ms exceeds the {budget_ms} ms budget",
+                                p95_ns / 1e6
+                            ),
+                        });
+                    }
+                    json!({ "budget_ms": budget_ms, "frame_p95_ms": p95_ns / 1e6, "ok": ok })
+                }
+            },
+        };
         let cpu_mean_ms = cpu.mean_ns / 1e6;
         let excluded = if side.frames == 0 {
             0.0
@@ -314,6 +357,8 @@ pub fn build(opts: &Options) -> Result<Outcome, String> {
             "cpu_sample_p95_ms": cpu.p95_ns / 1e6,
             "excluded_ms_per_frame": excluded,
             "cpu_excl_mean_ms": cpu_mean_ms - excluded,
+            "frame_p95_ms": sourced(stats.frame_p95_ns.map(|ns| ns / 1e6)),
+            "budget": budget,
             "gpu_mean_ms": sourced(stats.gpu_mean_ns.map(|ns| ns / 1e6)),
             "allocs_per_frame": sourced(stats.allocs_per_frame),
             "bytes_per_frame": sourced(stats.bytes_per_frame),
@@ -339,6 +384,7 @@ pub fn build(opts: &Options) -> Result<Outcome, String> {
         },
         "notes": {
             "allocs_per_frame": "GPUI's per-iteration median; one iteration is one frame in bench_view",
+            "frame_p95_ms": "95th percentile of GPUI's per-frame window dirty-to-draw time over all observed iterations, including Criterion warmup/calibration",
             "cpu_sample_p95_ms": "95th percentile (nearest rank) of criterion's per-sample mean frame time; each sample averages many frames, so this is not a frame-time percentile",
         },
         "scenarios": rows,
@@ -347,6 +393,7 @@ pub fn build(opts: &Options) -> Result<Outcome, String> {
     Ok(Outcome {
         results,
         failures,
+        over_budget,
         warnings,
     })
 }
@@ -376,6 +423,9 @@ pub fn run(opts: &Options) -> Result<i32, String> {
         }
         return Ok(1);
     }
+    for f in &outcome.over_budget {
+        eprintln!("over budget: {}: {}", f.scenario, f.detail);
+    }
     let out = opts
         .out
         .clone()
@@ -384,7 +434,7 @@ pub fn run(opts: &Options) -> Result<i32, String> {
         .map_err(|e| format!("serializing results: {e}"))?;
     fs::write(&out, text + "\n").map_err(|e| format!("writing {}: {e}", out.display()))?;
     println!("wrote {}", out.display());
-    Ok(0)
+    Ok(i32::from(!outcome.over_budget.is_empty()))
 }
 
 #[cfg(test)]
@@ -404,7 +454,7 @@ mod tests {
     }
 
     fn side(root: &Path, scenario: &str, run_id: &str, failed: bool) {
-        side_with(root, scenario, run_id, failed, "wall-time", "null", 2);
+        side_with(root, scenario, run_id, failed, "wall-time", "null", 3);
     }
 
     fn side_with(
@@ -589,7 +639,7 @@ mod tests {
     fn report_refuses_unproven_declared_cadence() {
         for (pushes, ok) in [(0, "null"), (3, "null"), (9, "false")] {
             let root = workspace("cadence-bad");
-            side_with(&root, "c", "1", false, "wall-time", &cadence(pushes, ok), 2);
+            side_with(&root, "c", "1", false, "wall-time", &cadence(pushes, ok), 3);
             crit(&root, "c");
             let out = build(&opts(&root)).unwrap();
             assert_eq!(out.failures.len(), 1, "{pushes} {ok}");
@@ -607,7 +657,7 @@ mod tests {
     #[test]
     fn report_accepts_proven_cadence_and_carries_it() {
         let root = workspace("cadence-ok");
-        side_with(&root, "c", "1", false, "wall-time", &cadence(4, "true"), 2);
+        side_with(&root, "c", "1", false, "wall-time", &cadence(4, "true"), 3);
         crit(&root, "c");
         let out = build(&opts(&root)).unwrap();
         assert!(out.failures.is_empty());
@@ -620,13 +670,13 @@ mod tests {
         side_with(&root, "old", "1", false, "wall-time", "null", 1);
         crit(&root, "old");
         let err = build(&opts(&root)).unwrap_err();
-        assert!(err.contains("schema 1") && err.contains("reads 2"), "{err}");
+        assert!(err.contains("schema 1") && err.contains("reads 3"), "{err}");
     }
 
     #[test]
     fn report_refuses_non_time_measurement() {
         let root = workspace("measurement");
-        side_with(&root, "m", "1", false, "instructions", "null", 2);
+        side_with(&root, "m", "1", false, "instructions", "null", 3);
         crit(&root, "m");
         let err = build(&opts(&root)).unwrap_err();
         assert!(err.contains("BENCH_MEASUREMENT=instructions"), "{err}");
@@ -689,5 +739,131 @@ mod tests {
         let mut o = opts(&root);
         o.log = Some(log);
         assert!(build(&o).unwrap_err().contains("more than one"));
+    }
+
+    fn set_budget(root: &Path, scenario: &str, budget: &str) {
+        let path = root.join(format!("target/benchkit/Demo/{scenario}.json"));
+        let text = fs::read_to_string(&path).unwrap();
+        let with = format!("\"invocations\":2,\"budget_ms\":{budget},");
+        fs::write(path, text.replace("\"invocations\":2,", &with)).unwrap();
+    }
+
+    fn budgeted(name: &str, budget: &str) -> (PathBuf, Options) {
+        let root = workspace(name);
+        side(&root, "plain-2000", "1", false);
+        set_budget(&root, "plain-2000", budget);
+        crit(&root, "plain-2000");
+        let log = root.join("run.log");
+        fs::write(&log, with_marker("1", "Demo/plain-2000")).unwrap();
+        let mut o = opts(&root);
+        o.log = Some(log);
+        (root, o)
+    }
+
+    // The fixture's dirty-to-draw p95 is 0.574ms.
+    #[test]
+    fn report_passes_budget_above_and_exactly_at_p95() {
+        for budget in ["1.0", "0.574"] {
+            let (root, o) = budgeted("budget-ok", budget);
+            let out = build(&o).unwrap();
+            assert!(
+                out.failures.is_empty() && out.over_budget.is_empty(),
+                "{budget}"
+            );
+            let row = &out.results["scenarios"][0];
+            assert_eq!(
+                row["frame_p95_ms"],
+                json!({"value": 0.574, "source": "stderr"})
+            );
+            assert_eq!(row["budget"]["ok"], true, "{budget}");
+            assert_eq!(row["budget"]["frame_p95_ms"], 0.574);
+            assert_eq!(run(&o).unwrap(), 0);
+            assert!(root.join("target/benchkit/results.json").exists());
+        }
+    }
+
+    #[test]
+    fn report_over_budget_writes_results_and_exits_one() {
+        let (root, o) = budgeted("budget-over", "0.573");
+        let out = build(&o).unwrap();
+        assert!(out.failures.is_empty());
+        assert_eq!(out.over_budget.len(), 1);
+        let f = &out.over_budget[0];
+        assert_eq!(
+            (f.scenario.as_str(), f.check.as_str()),
+            ("Demo/plain-2000", "budget")
+        );
+        assert!(
+            f.detail.contains("0.574") && f.detail.contains("0.573"),
+            "{}",
+            f.detail
+        );
+        assert_eq!(run(&o).unwrap(), 1);
+        let text = fs::read_to_string(root.join("target/benchkit/results.json")).unwrap();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            v["scenarios"][0]["budget"],
+            json!({"budget_ms": 0.573, "frame_p95_ms": 0.574, "ok": false})
+        );
+    }
+
+    #[test]
+    fn report_refuses_budget_without_log() {
+        let (root, mut o) = budgeted("budget-nolog", "16.7");
+        o.log = None;
+        let out = build(&o).unwrap();
+        assert_eq!(out.failures.len(), 1);
+        let f = &out.failures[0];
+        assert_eq!(
+            (f.scenario.as_str(), f.check.as_str()),
+            ("Demo/plain-2000", "budget")
+        );
+        assert!(
+            f.detail.contains("unproven") && f.detail.contains("--log"),
+            "{}",
+            f.detail
+        );
+        assert_eq!(run(&o).unwrap(), 1);
+        assert!(!root.join("target/benchkit/results.json").exists());
+    }
+
+    #[test]
+    fn report_refuses_budget_when_log_has_no_dirty_to_draw() {
+        let (root, o) = budgeted("budget-nop95", "16.7");
+        let log = o.log.as_ref().unwrap();
+        let text = fs::read_to_string(log)
+            .unwrap()
+            .replace("window dirty-to-draw:", "window other:");
+        fs::write(log, text).unwrap();
+        let out = build(&o).unwrap();
+        assert_eq!(out.failures.len(), 1, "{:?}", out.failures);
+        assert_eq!(run(&o).unwrap(), 1);
+        assert!(!root.join("target/benchkit/results.json").exists());
+    }
+
+    #[test]
+    fn report_without_budget_has_null_budget_and_needs_no_log() {
+        let root = workspace("budget-none");
+        side(&root, "plain-2000", "1", false);
+        crit(&root, "plain-2000");
+        let log = root.join("run.log");
+        fs::write(&log, with_marker("1", "Demo/plain-2000")).unwrap();
+        let mut o = opts(&root);
+        o.log = Some(log);
+        let out = build(&o).unwrap();
+        let row = &out.results["scenarios"][0];
+        assert_eq!(row["budget"], Value::Null);
+        assert_eq!(row["frame_p95_ms"]["value"], 0.574);
+        o.log = None;
+        assert!(build(&o).unwrap().failures.is_empty());
+    }
+
+    #[test]
+    fn report_rejects_malformed_budget() {
+        for bad in ["0", "-1", "\"fast\""] {
+            let (_root, o) = budgeted("budget-bad", bad);
+            let err = build(&o).unwrap_err();
+            assert!(err.contains("budget_ms"), "{bad}: {err}");
+        }
     }
 }

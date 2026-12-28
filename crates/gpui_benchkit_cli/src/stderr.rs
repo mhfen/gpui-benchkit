@@ -9,6 +9,8 @@ pub struct StderrStats {
     pub gpu_mean_ns: Option<f64>,
     pub allocs_per_frame: Option<f64>,
     pub bytes_per_frame: Option<f64>,
+    /// p95 of gpui's per-frame `window dirty-to-draw` histogram; `None` when it printed no samples.
+    pub frame_p95_ns: Option<f64>,
     /// `run_id` of the last marker line for this scenario before its report block.
     pub run_id: Option<String>,
 }
@@ -64,6 +66,15 @@ fn median(rest: &str, unit: &str) -> Result<f64, String> {
     }
 }
 
+/// The value after `key` in the lines indented under the section header at `lines[header]`.
+fn histogram_line<'a>(lines: &[&'a str], header: usize, key: &str) -> Option<&'a str> {
+    let base = indent(lines[header]);
+    lines[header + 1..]
+        .iter()
+        .take_while(|l| indent(l) > base)
+        .find_map(|l| l.trim_start().strip_prefix(key))
+}
+
 fn parse_block(name: &str, lines: &[&str], gpu_optional: bool) -> Result<StderrStats, String> {
     let mut stats = StderrStats::default();
     let mut saw_gpu_section = false;
@@ -79,13 +90,16 @@ fn parse_block(name: &str, lines: &[&str], gpu_optional: bool) -> Result<StderrS
                 median(rest, "bytes")
                     .map_err(|e| format!("{name}: allocated bytes per iteration: {e}"))?,
             );
+        } else if trimmed == "window dirty-to-draw:" {
+            let p95 = histogram_line(lines, i, "p95:")
+                .ok_or_else(|| format!("{name}: window dirty-to-draw block has no `p95:` line"))?;
+            stats.frame_p95_ns =
+                Some(duration_ns(p95).ok_or_else(|| {
+                    format!("{name}: unparsable window dirty-to-draw p95 `{p95}`")
+                })?);
         } else if trimmed == "GPU frame time:" {
             saw_gpu_section = true;
-            let base = indent(line);
-            let mean = lines[i + 1..]
-                .iter()
-                .take_while(|l| indent(l) > base)
-                .find_map(|l| l.trim_start().strip_prefix("mean:"))
+            let mean = histogram_line(lines, i, "mean:")
                 .ok_or_else(|| format!("{name}: GPU frame time block has no `mean:` line"))?;
             stats.gpu_mean_ns = Some(
                 duration_ns(mean)
@@ -173,6 +187,36 @@ mod tests {
         assert_eq!(s.gpu_mean_ns, Some(248_000.0));
         assert_eq!(s.allocs_per_frame, Some(7.102));
         assert_eq!(s.bytes_per_frame, Some(878.688));
+        assert_eq!(s.frame_p95_ns, Some(574_000.0));
+    }
+
+    #[test]
+    fn stderr_frame_p95_comes_from_dirty_to_draw_only() {
+        let dirty = "  window dirty-to-draw:\n    samples: 9\n    mean: 1ms\n    p95: 16.700ms\n";
+        let draw = "  window draw:\n    samples: 9\n    p95: 2.000ms\n";
+        let log = format!("{HEAD}{ALLOCS}{GPU}{draw}{dirty}");
+        let s = &parse(&log, &want(&["Demo/x"])).unwrap()["Demo/x"];
+        assert_eq!(s.frame_p95_ns, Some(16_700_000.0));
+        let log = format!("{HEAD}{ALLOCS}{GPU}{draw}");
+        assert_eq!(
+            parse(&log, &want(&["Demo/x"])).unwrap()["Demo/x"].frame_p95_ns,
+            None
+        );
+    }
+
+    #[test]
+    fn stderr_dirty_to_draw_without_p95_is_error() {
+        let log =
+            format!("{HEAD}{ALLOCS}{GPU}  window dirty-to-draw:\n    samples: 9\n    p99: 1ms\n");
+        let err = parse(&log, &want(&["Demo/x"])).unwrap_err();
+        assert!(
+            err.contains("dirty-to-draw") && err.contains("p95"),
+            "{err}"
+        );
+        let log = log.replace("p99: 1ms", "p95: soon");
+        assert!(parse(&log, &want(&["Demo/x"]))
+            .unwrap_err()
+            .contains("unparsable"));
     }
 
     #[test]

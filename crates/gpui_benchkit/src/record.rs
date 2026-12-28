@@ -23,6 +23,8 @@ pub struct ScenarioRecord {
     pub primitives: BTreeMap<&'static str, u64>,
     /// Cadence observed, if one was declared.
     pub cadence: Option<Cadence>,
+    /// Declared per-frame budget in ms; `report` enforces it against gpui's dirty-to-draw p95.
+    pub budget_ms: Option<f64>,
     /// Names of the checks that ran.
     pub checks: Vec<&'static str>,
     /// Number of invocations merged into this record.
@@ -68,7 +70,7 @@ pub fn target_dir() -> io::Result<PathBuf> {
 }
 
 /// Side-file schema; `report` refuses any other.
-pub const SIDE_SCHEMA: i128 = 2;
+pub const SIDE_SCHEMA: i128 = 3;
 
 /// `BENCH_MEASUREMENT` unit that gpui's primary metric is analyzed in; only wall time is reportable.
 pub fn measurement() -> String {
@@ -180,6 +182,7 @@ pub fn mark_failed_in(
         excluded_ns: 0,
         primitives: BTreeMap::new(),
         cadence: None,
+        budget_ms: None,
         checks: Vec::new(),
         invocations: 0,
     });
@@ -259,6 +262,10 @@ fn to_json(rec: &ScenarioRecord, failed: Option<&(String, String)>) -> Json {
         ),
         ("cadence".into(), cadence),
         (
+            "budget_ms".into(),
+            rec.budget_ms.map_or(Json::Null, Json::Num),
+        ),
+        (
             "checks".into(),
             Json::Arr(rec.checks.iter().map(|c| Json::Str((*c).into())).collect()),
         ),
@@ -293,6 +300,7 @@ mod tests {
             excluded_ns: 7,
             primitives: BTreeMap::new(),
             cadence: None,
+            budget_ms: None,
             checks: vec!["quads"],
             invocations: 1,
         }
@@ -393,7 +401,7 @@ mod tests {
         b.cadence = Some(c);
         let text = fs::read_to_string(record_in(&dir, b).unwrap()).unwrap();
         assert!(text.contains("\"primitives\":{\"quads\":100}"), "{text}");
-        assert!(text.contains("\"schema\":2"), "{text}");
+        assert!(text.contains("\"schema\":3"), "{text}");
         assert!(
             text.contains(
                 "\"cadence\":{\"expected\":1,\"tolerance\":0.25,\"min_pushes\":4,\"pushes\":8,\"span\":8,\"ratio\":1,\"ok\":true}"
@@ -432,6 +440,20 @@ mod tests {
             text.contains("\"expected\":0.16666667,\"tolerance\":0.25,\"min_pushes\":4,\"pushes\":0,\"span\":0,\"ratio\":null,\"ok\":null"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn budget_is_written_and_survives_merging() {
+        let dir = temp("budget");
+        let mut a = rec("g", "budget", 1);
+        a.budget_ms = Some(16.7);
+        record_in(&dir, a).unwrap();
+        let mut b = rec("g", "budget", 1);
+        b.budget_ms = Some(16.7);
+        let text = fs::read_to_string(record_in(&dir, b).unwrap()).unwrap();
+        assert!(text.contains("\"budget_ms\":16.7"), "{text}");
+        let none = fs::read_to_string(record_in(&dir, rec("g", "nobudget", 1)).unwrap()).unwrap();
+        assert!(none.contains("\"budget_ms\":null"), "{none}");
     }
 
     #[test]

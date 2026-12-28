@@ -24,6 +24,7 @@ pub struct ScenarioSpec {
     /// Frames rendered before measurement starts.
     pub warmup_frames: u32,
     cadence: Option<(f32, f32)>,
+    budget_ms: Option<f64>,
 }
 
 impl ScenarioSpec {
@@ -42,6 +43,7 @@ impl ScenarioSpec {
             window: (1280., 720.),
             warmup_frames: 300,
             cadence: None,
+            budget_ms: None,
         }
     }
 
@@ -50,6 +52,18 @@ impl ScenarioSpec {
     /// that was never proven over at least `ceil(1 / tolerance)` push intervals.
     pub fn cadence(mut self, expected_per_frame: f32, tolerance: f32) -> Self {
         self.cadence = Some((expected_per_frame, tolerance));
+        self
+    }
+
+    /// Declares a per-frame time budget in milliseconds (16.7 for 60 Hz). `report` fails the run
+    /// when the p95 of gpui's per-frame dirty-to-draw time exceeds it, and refuses a budget it has
+    /// no `--log` to check. Test mode does not enforce it. Panics unless `ms` is finite and positive.
+    pub fn budget_ms(mut self, ms: f64) -> Self {
+        assert!(
+            ms.is_finite() && ms > 0.,
+            "ScenarioSpec::budget_ms: budget must be finite and positive, got {ms}"
+        );
+        self.budget_ms = Some(ms);
         self
     }
 }
@@ -285,6 +299,7 @@ pub fn bench_view<V: Render + 'static>(
         excluded_ns: exclude.total().as_nanos(),
         primitives: post.primitives,
         cadence,
+        budget_ms: spec.budget_ms,
         checks,
         invocations: 1,
     };
@@ -379,6 +394,19 @@ mod tests {
         assert!(mode(&["demo-abc", "--test"]));
         assert!(!mode(&["demo-abc", "--bench"]));
         assert!(!mode(&["demo-abc", "--bench", "Demo/"]));
+    }
+
+    #[test]
+    fn budget_ms_is_declared_and_rejects_nonsense() {
+        assert_eq!(ScenarioSpec::new("G", "n").budget_ms, None);
+        assert_eq!(
+            ScenarioSpec::new("G", "n").budget_ms(16.7).budget_ms,
+            Some(16.7)
+        );
+        for bad in [0., -1., f64::NAN, f64::INFINITY] {
+            let r = std::panic::catch_unwind(|| ScenarioSpec::new("G", "n").budget_ms(bad));
+            assert!(r.is_err(), "{bad}");
+        }
     }
 
     #[test]

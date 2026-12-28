@@ -97,13 +97,15 @@ let spec = ScenarioSpec::new("App", n.to_string()).cadence(1.0 / 6.0, 0.25);
 
 The first measured tick is a baseline; the verdict needs `ceil(1 / tolerance)` push intervals. A declared cadence that fails in one invocation panics, and `report` refuses one whose merged total is unproven or never fed.
 
+To enforce a frame-time budget, declare it with `.budget_ms(16.7)` (60 Hz). `report` fails the run when the p95 of gpui's per-frame `window dirty-to-draw` time exceeds it (exactly at budget passes). That histogram covers all observed iterations, including Criterion warmup and calibration, and is a real per-frame percentile, unlike `cpu_sample_p95_ms`. `report` still writes `results.json` (`frame_p95_ms`, and `budget` with `budget_ms`, `frame_p95_ms`, `ok`) and exits 1 naming the scenarios over budget. A budget with no `--log`, or a log without the histogram, is refused as unproven. `--test` runs do not enforce it.
+
  Use `frame.exclude.time(|| ...)` to subtract setup work from CPU time (reported as `cpu_excl_*`). See `crates/gpui_benchkit/benches/demo.rs` for a complete example.
 
 ## CLI
 
 | Command | Purpose |
 | --- | --- |
-| `report [--target DIR] [--log FILE] [--out FILE] [--allow-mixed] [--no-git]` | Merge criterion, side files and the gpui stderr log into `results.json`. Refuses failed, mixed-run or stale scenarios, unproven declared cadences, side files of another schema, and `BENCH_MEASUREMENT` other than wall time. `--log` is needed for GPU time and allocations and must be the log of the same run (`bench_view` prints a run marker that `report` checks). Only blocks for reported scenarios are parsed, so a full log with other benches is fine. |
+| `report [--target DIR] [--log FILE] [--out FILE] [--allow-mixed] [--no-git]` | Merge criterion, side files and the gpui stderr log into `results.json`. Refuses failed, mixed-run or stale scenarios, unproven declared cadences or budgets, over-budget scenarios (exit 1, results still written), side files of another schema, and `BENCH_MEASUREMENT` other than wall time. `--log` is needed for GPU time and allocations and must be the log of the same run (`bench_view` prints a run marker that `report` checks). Only blocks for reported scenarios are parsed, so a full log with other benches is fine. |
 | `compare BASE NEW [--threshold PCT=5] [--noise-floor-ms MS=0.05] [--gpu] [--force]` | Gate CPU (excluded time removed) and allocations. Exit 0 no regression, 1 regression, 2 refused or invalid input. |
 | `doctor [--manifest-path P] [--json] [--verbose]` | Check the font source (error on macOS) and gpui features that fail silently. Exit 0 ok or warnings, 1 error, 2 cargo failed. |
 
