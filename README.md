@@ -125,7 +125,7 @@ To see how cost grows with entity count, tag each scenario with `.scaling("canva
 | Command | Purpose |
 | --- | --- |
 | `report [--target DIR] [--lockfile PATH] [--log FILE] [--out FILE] [--allow-mixed] [--no-git] [--scaling-factor F]` | Merge criterion, side files and the gpui stderr log into `results.json`. gpui's revision comes from `--lockfile`, else the nearest `Cargo.lock` above the current directory (no fallback to the target's parent), and only side files written for that lockfile's workspace are reported; the rest are counted in one stderr line. Refuses failed, mixed-run or stale scenarios, unproven declared cadences or budgets, over-budget scenarios (exit 1, results still written), side files of another schema, and `BENCH_MEASUREMENT` other than wall time. `--log` is needed for GPU time and allocations and must be the log of the same run (`bench_view` prints a run marker that `report` checks). Only blocks for reported scenarios are parsed, so a full log with other benches is fine. |
-| `compare BASE NEW [--threshold PCT=5] [--noise-floor-ms MS=0.05] [--gpu] [--force]` | Gate CPU (excluded time removed), allocations, allocated bytes per frame (`bytes_per_frame`; no noise floor, absent in both files is skipped, in one is an error), batches and input latency. Exit 0 no regression, 1 regression, 2 refused or invalid input. |
+| `compare BASE NEW [--threshold PCT=5] [--noise-floor-ms MS=0.05] [--gpu] [--force] [--markdown]` | Gate CPU (excluded time removed), allocations, allocated bytes per frame (`bytes_per_frame`; no noise floor, absent in both files is skipped, in one is an error), batches and input latency. Exit 0 no regression, 1 regression, 2 refused or invalid input. `--markdown` prints a GitHub-flavored table with a one-line verdict header instead of the text table; refusals and invalid options print as a markdown note (stdout) and still exit 2. Verdicts and exit codes are identical. |
 | `doctor [--manifest-path P] [--json] [--verbose]` | Check the font source (error on macOS) and gpui features that fail silently. Exit 0 ok or warnings, 1 error, 2 cargo failed. |
 
 `cpu_sample_p95_ms` is the 95th percentile of criterion's per-sample mean frame times. Each sample averages many frames, so it is not a frame-time percentile.
@@ -139,6 +139,47 @@ Upstream follow-ups that would remove the parsing and workarounds:
 1. A public GPU-time accessor on `BenchReport`.
 2. A `BenchAppContext` accessor for its report and metrics.
 3. Virtual time through the platform `now()` for bench platforms (today `VirtualClock` is passed to your view by hand).
+
+## PRs
+
+The repo's [`action.yml`](action.yml) runs `compare --markdown`, writes it to the job summary and posts it as one sticky PR comment (updated in place), then fails the step on a regression. Base and head must be benched on the same runner in one job: `compare` refuses different machines and gpui revisions.
+
+```yaml
+name: bench
+on: pull_request
+permissions:
+  contents: read
+  pull-requests: write # sticky comment
+jobs:
+  bench:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+      - run: cargo install --locked gpui_benchkit_cli --version =0.3.0
+      - name: Bench base
+        run: |
+          mkdir -p target && cargo bench -p my_app --features bench --bench frame 2>&1 | tee target/bench.log
+          gpui-benchkit report --log target/bench.log --out "$RUNNER_TEMP/base.json"
+          rm -rf target/benchkit
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Bench head
+        run: |
+          cargo bench -p my_app --features bench --bench frame 2>&1 | tee target/bench.log
+          gpui-benchkit report --log target/bench.log --out "$RUNNER_TEMP/new.json"
+      - uses: mhfen/gpui-benchkit@v0.3.0
+        with:
+          base: ${{ runner.temp }}/base.json
+          new: ${{ runner.temp }}/new.json
+```
+
+- Pin the action to a release tag; its default `cli-version` is that release's CLI, so the two stay matched. There is no floating `v0` tag (0.x minors break). Other inputs: `threshold`, `noise-floor-ms`, `comment` (`false` for summary only), `cli-git-ref` (install the CLI from a branch, tag or sha of this repo instead of crates.io).
+- Fork PRs get a read-only token: the result is in the job summary only and the comment step is skipped without failing. The regression still fails the job.
+- Hosted runners are noisy; raise `threshold` or `noise-floor-ms` if you see flapping, or bench on a dedicated runner.
+- The action installs with `cargo install --locked`, which is a no-op when that version is already in `~/.cargo/bin`; cache that directory to skip the build.
 
 ## Limitations
 
