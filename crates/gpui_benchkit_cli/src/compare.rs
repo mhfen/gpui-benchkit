@@ -37,15 +37,18 @@ struct Metric {
     optional: bool,
     /// Must be a non-negative integer, as `report` writes it.
     count: bool,
+    /// Must be finite and non-negative.
+    non_negative: bool,
 }
 
-const METRICS: [Metric; 6] = [
+const METRICS: [Metric; 7] = [
     Metric {
         key: "cpu_excl_mean_ms",
         is_ms: true,
         gpu_only: false,
         optional: false,
         count: false,
+        non_negative: false,
     },
     Metric {
         key: "allocs_per_frame",
@@ -53,6 +56,15 @@ const METRICS: [Metric; 6] = [
         gpu_only: false,
         optional: false,
         count: false,
+        non_negative: false,
+    },
+    Metric {
+        key: "bytes_per_frame",
+        is_ms: false,
+        gpu_only: false,
+        optional: true,
+        count: false,
+        non_negative: true,
     },
     Metric {
         key: "gpu_mean_ms",
@@ -60,6 +72,7 @@ const METRICS: [Metric; 6] = [
         gpu_only: true,
         optional: false,
         count: false,
+        non_negative: false,
     },
     Metric {
         key: "input_latency_p50_ms",
@@ -67,6 +80,7 @@ const METRICS: [Metric; 6] = [
         gpu_only: false,
         optional: true,
         count: false,
+        non_negative: false,
     },
     Metric {
         key: "input_latency_p99_ms",
@@ -74,6 +88,7 @@ const METRICS: [Metric; 6] = [
         gpu_only: false,
         optional: true,
         count: false,
+        non_negative: false,
     },
     Metric {
         key: "batches",
@@ -81,6 +96,7 @@ const METRICS: [Metric; 6] = [
         gpu_only: false,
         optional: true,
         count: true,
+        non_negative: false,
     },
 ];
 
@@ -139,6 +155,16 @@ fn count_value(row: &Value, key: &str) -> Result<Option<f64>, String> {
         .as_u64()
         .map(|n| Some(n as f64))
         .ok_or_else(|| format!("`{key}` must be a non-negative integer: {field}"))
+}
+
+fn non_negative_value(row: &Value, key: &str) -> Result<Option<f64>, String> {
+    let value = metric_value(row, key)?;
+    match value {
+        Some(v) if !v.is_finite() || v < 0.0 => {
+            Err(format!("`{key}` must be a non-negative finite number: {v}"))
+        }
+        _ => Ok(value),
+    }
 }
 
 fn required(
@@ -209,6 +235,8 @@ fn evaluate(base: &Value, new: &Value, opts: &Options) -> Result<Vec<Row>, Strin
                 let present = |row: &Value, side: &str| {
                     let value = if metric.count {
                         count_value(row, metric.key)
+                    } else if metric.non_negative {
+                        non_negative_value(row, metric.key)
                     } else {
                         metric_value(row, metric.key)
                     };
@@ -415,6 +443,61 @@ mod tests {
             err.contains("`batches`") && err.contains("in NEW but not BASE"),
             "{err}"
         );
+    }
+
+    fn with_bytes(mut doc: Value, bytes: Value) -> Value {
+        doc["scenarios"][0]["bytes_per_frame"] = bytes;
+        doc
+    }
+
+    #[test]
+    fn compare_gates_bytes_alone_without_noise_floor() {
+        let base = with_bytes(simple(10.0), sourced(1000.0));
+        let same = with_bytes(simple(10.0), sourced(1040.0));
+        assert_eq!(exec(&base, &same, |o| o.noise_floor_ms = 100.0), Ok(0));
+        let more = with_bytes(simple(10.0), sourced(1060.0));
+        assert_eq!(exec(&base, &more, |o| o.noise_floor_ms = 100.0), Ok(1));
+        let rows = evaluate(&base, &more, &Options::new("b".into(), "n".into())).unwrap();
+        let flagged: Vec<_> = rows
+            .iter()
+            .filter(|r| r.regressed)
+            .map(|r| r.metric)
+            .collect();
+        assert_eq!(flagged, ["bytes_per_frame"]);
+    }
+
+    #[test]
+    fn compare_skips_bytes_absent_in_both_and_errors_on_one() {
+        let with = with_bytes(simple(10.0), sourced(1000.0));
+        let null = with_bytes(simple(10.0), Value::Null);
+        assert_eq!(exec(&null, &simple(10.0), |_| {}), Ok(0));
+        for (base, new, has, lacks) in [
+            (&with, &simple(10.0), "BASE", "NEW"),
+            (&simple(10.0), &with, "NEW", "BASE"),
+            (&with, &null, "BASE", "NEW"),
+        ] {
+            let err = exec(base, new, |_| {}).unwrap_err();
+            assert!(
+                err.contains("`bytes_per_frame` is in")
+                    && err.contains(&format!("in {has} but not {lacks}")),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn compare_refuses_invalid_bytes_in_either_file() {
+        let good = with_bytes(simple(10.0), sourced(1000.0));
+        for bad in [json!(-1.0), json!({"value": -8.5}), json!("lots")] {
+            let doc = with_bytes(simple(10.0), bad.clone());
+            for (base, new, side) in [(&good, &doc, "NEW"), (&doc, &good, "BASE")] {
+                let err = exec(base, new, |_| {}).unwrap_err();
+                assert!(
+                    err.contains(&format!("a: {side} `bytes_per_frame`")),
+                    "{bad}: {err}"
+                );
+            }
+        }
     }
 
     #[test]

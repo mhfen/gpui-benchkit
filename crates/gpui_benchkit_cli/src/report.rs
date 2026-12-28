@@ -587,6 +587,7 @@ pub fn build(opts: &Options) -> Result<Outcome, String> {
         },
         "notes": {
             "allocs_per_frame": "GPUI's per-iteration median; one iteration is one frame in bench_view",
+            "bytes_per_frame": "GPUI's per-iteration median of allocated bytes, normalized like allocs_per_frame",
             "frame_p95_ms": "95th percentile of GPUI's per-frame window dirty-to-draw time over all observed iterations, including Criterion warmup/calibration",
             "cpu_sample_p95_ms": "95th percentile (nearest rank) of criterion's per-sample mean frame time; each sample averages many frames, so this is not a frame-time percentile",
         },
@@ -921,6 +922,10 @@ mod tests {
             json!({"value": 0.248, "source": "stderr"})
         );
         assert_eq!(row["allocs_per_frame"]["value"], 7.102);
+        assert_eq!(
+            row["bytes_per_frame"],
+            json!({"value": 878.688, "source": "stderr"})
+        );
         assert_eq!(row["primitives"]["quads"], 5);
         assert_eq!(out.results["gpui_rev"], "abc123");
         assert_eq!(out.results["schema"], 1);

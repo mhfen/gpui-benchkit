@@ -11,6 +11,7 @@ All notable changes are documented here. Format follows [Keep a Changelog](https
 
 ### Added
 
+- `compare` gates `bytes_per_frame` (allocated bytes per frame, already in `report` rows) at `--threshold` with no noise floor; absent in both files is skipped, in one is an error, and negative values are refused. `results.json` schema is unchanged.
 - `check::batches_at_most(stats, max)`: fails a scene that needs more draw batches than `max`. `SceneStats` gains `batches` and `batches_by_kind`.
 - Side files and `report` rows carry `batches`; `compare` gates it, and a scenario with `batches` in only one results file is an error.
 

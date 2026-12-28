@@ -28,4 +28,4 @@ Baseline and new runs must come from the same machine and gpui rev; `compare` re
 
 ## Reporting
 
-State the scenario, `cpu_excl_mean_ms`, allocs per frame, primitive and batch counts and the path to `results.json`. GPU time, allocs and bytes are parsed from gpui's stderr (`"source": "stderr"`); say so when relying on them.
+State the scenario, `cpu_excl_mean_ms`, allocs and bytes per frame, primitive and batch counts and the path to `results.json`. GPU time, allocs and bytes are parsed from gpui's stderr (`"source": "stderr"`); say so when relying on them.
