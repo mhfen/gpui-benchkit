@@ -4,11 +4,13 @@ use std::fmt;
 use std::time::Duration;
 
 use gpui::{
-    canvas, div, fill, hsla, point, px, size, BenchAppContext, Bounds, Context, IntoElement,
-    ParentElement, Render, Styled, Window,
+    canvas, div, fill, hsla, point, px, size, BenchAppContext, Bounds, Context, Hsla,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
+    StatefulInteractiveElement, Styled, Window,
 };
 use gpui_benchkit::check::quads_per_entity;
-use gpui_benchkit::view::{bench_view, ScenarioSpec};
+use gpui_benchkit::input;
+use gpui_benchkit::view::{bench_view, Phase, ScenarioSpec};
 
 const GROUP: &str = "Demo";
 const QUAD: f32 = 8.;
@@ -88,6 +90,109 @@ fn demos() -> Vec<Demo> {
     ]
 }
 
+const IDLE: Hsla = Hsla {
+    h: 0.6,
+    s: 1.,
+    l: 0.5,
+    a: 1.,
+};
+const HOVER: Hsla = Hsla {
+    h: 0.,
+    s: 1.,
+    l: 0.5,
+    a: 1.,
+};
+const TARGET: f32 = 100.;
+const CLICK_EVERY_FRAMES: u64 = 4;
+
+/// One hover target whose handlers update the root view, as an app's would.
+#[derive(Default)]
+struct TargetView {
+    hovered: bool,
+    clicks: u64,
+}
+
+impl Render for TargetView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(
+            div()
+                .id("target")
+                .w(px(TARGET))
+                .h(px(TARGET))
+                .bg(IDLE)
+                .hover(|s| s.bg(HOVER))
+                .on_hover(cx.listener(|v, hovered, _, cx| {
+                    v.hovered = *hovered;
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|v, _, _, cx| {
+                    v.clicks += 1;
+                    cx.notify();
+                }))
+                .on_mouse_down(MouseButton::Left, |_, _, _| {}),
+        )
+    }
+}
+
+fn target_color(window: &Window) -> Option<Hsla> {
+    let scene = window.rendered_scene();
+    [IDLE, HOVER]
+        .into_iter()
+        .find(|c| scene.quads.iter().any(|q| q.background == (*c).into()))
+}
+
+struct HoverClick;
+
+impl fmt::Display for HoverClick {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("hover-click")
+    }
+}
+
+#[gpui::bench(inputs = [HoverClick], input_name = "scenario", group = "DemoInput", fps = 250)]
+fn demo_input(scenario: &HoverClick, cx: &mut BenchAppContext) {
+    let spec = ScenarioSpec::new("DemoInput", scenario.to_string()).inputs(1.0);
+    let inside = point(px(TARGET / 2.), px(TARGET / 2.));
+    let outside = point(px(TARGET * 3.), px(TARGET * 3.));
+    bench_view(
+        cx,
+        &spec,
+        |_, _, _| TargetView::default(),
+        |_, frame, _, _| {
+            // Alternate in and out so every frame changes hover and must redraw.
+            let at = if frame.index % 2 == 0 {
+                inside
+            } else {
+                outside
+            };
+            frame.input(input::mouse_move(at));
+            if frame.index % CLICK_EVERY_FRAMES == 0 {
+                frame.input_all(input::click(inside));
+            }
+        },
+        |view, v| {
+            let want = if view.hovered { HOVER } else { IDLE };
+            if target_color(v.window) != Some(want) {
+                return Err(format!(
+                    "hovered={} but the scene has {:?}",
+                    view.hovered,
+                    target_color(v.window)
+                ));
+            }
+            let Some(inputs) = v.inputs.filter(|_| v.phase == Phase::Post) else {
+                return Ok(());
+            };
+            if view.clicks < inputs.downs {
+                return Err(format!(
+                    "{} clicks handled for {} mouse downs",
+                    view.clicks, inputs.downs
+                ));
+            }
+            Ok(())
+        },
+    );
+}
+
 #[gpui::bench(inputs = demos(), input_name = "scenario", group = "Demo", fps = 250)]
 fn demo(demo: &Demo, cx: &mut BenchAppContext) {
     let demo = *demo;
@@ -130,6 +235,6 @@ gpui::bench_group! {
         .warm_up_time(Duration::from_millis(500))
         .measurement_time(Duration::from_secs(2))
         .without_plots();
-    targets = demo
+    targets = demo, demo_input
 }
 gpui::bench_main!(benches);

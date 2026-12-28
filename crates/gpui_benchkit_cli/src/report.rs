@@ -63,6 +63,33 @@ struct DeclaredCadence {
     ok: Option<bool>,
 }
 
+struct DeclaredInputs {
+    min_response: f64,
+    input_frames: u64,
+    responded: u64,
+    dispatched: u64,
+    latency_p50_ns: Option<f64>,
+    latency_p99_ns: Option<f64>,
+    dispatch_p99_ns: Option<f64>,
+}
+
+/// Why declared inputs have no proof, if they have none.
+fn unproven_inputs(i: &DeclaredInputs) -> Option<String> {
+    if i.dispatched == 0 || i.input_frames == 0 {
+        return Some("declared inputs but none were dispatched in measured frames".into());
+    }
+    if (i.responded as f64) < i.input_frames as f64 * i.min_response {
+        return Some(format!(
+            "{} of {} input frames redrew, need {:.0}%; the events missed their target \
+             or the handlers did not invalidate",
+            i.responded,
+            i.input_frames,
+            i.min_response * 100.
+        ));
+    }
+    None
+}
+
 struct Side {
     group: String,
     name: String,
@@ -70,6 +97,8 @@ struct Side {
     measurement: String,
     cadence: Option<DeclaredCadence>,
     cadence_raw: Value,
+    inputs: Option<DeclaredInputs>,
+    inputs_raw: Value,
     budget_ms: Option<f64>,
     scaling: Option<(String, u64)>,
     frames: u64,
@@ -147,6 +176,10 @@ fn read_side(path: &Path) -> Result<Side, String> {
             })
         }
     };
+    let inputs = match v.get("inputs") {
+        None | Some(Value::Null) => None,
+        Some(i) => Some(read_inputs(i).map_err(|e| format!("{}: {e}", path.display()))?),
+    };
     let budget_ms =
         match v.get("budget_ms") {
             None | Some(Value::Null) => None,
@@ -190,6 +223,8 @@ fn read_side(path: &Path) -> Result<Side, String> {
         measurement: str_field("measurement")?,
         cadence,
         cadence_raw: v.get("cadence").cloned().unwrap_or(Value::Null),
+        inputs,
+        inputs_raw: v.get("inputs").cloned().unwrap_or(Value::Null),
         budget_ms,
         scaling,
         frames: num_field("frames")? as u64,
@@ -198,6 +233,40 @@ fn read_side(path: &Path) -> Result<Side, String> {
         checks: v.get("checks").cloned().unwrap_or_else(|| json!([])),
         failed,
     })
+}
+
+fn read_inputs(i: &Value) -> Result<DeclaredInputs, String> {
+    let count = |f: &str| {
+        i.get(f)
+            .and_then(Value::as_u64)
+            .ok_or_else(|| format!("inputs is missing integer `{f}`"))
+    };
+    let quantile =
+        |block: &str, q: &str| i.get(block).and_then(|b| b.get(q)).and_then(Value::as_f64);
+    let dispatched = i
+        .get("dispatched")
+        .and_then(Value::as_object)
+        .ok_or("inputs is missing object `dispatched`")?
+        .values()
+        .map(|n| n.as_u64().ok_or("inputs.dispatched holds a non-integer"))
+        .sum::<Result<u64, _>>()?;
+    Ok(DeclaredInputs {
+        min_response: i
+            .get("min_response")
+            .and_then(Value::as_f64)
+            .filter(|r| *r > 0. && *r <= 1.)
+            .ok_or("inputs.min_response must be in (0, 1]")?,
+        input_frames: count("input_frames")?,
+        responded: count("responded")?,
+        dispatched,
+        latency_p50_ns: quantile("latency_ns", "p50"),
+        latency_p99_ns: quantile("latency_ns", "p99"),
+        dispatch_p99_ns: quantile("dispatch_ns", "p99"),
+    })
+}
+
+fn ms(ns: Option<f64>) -> Value {
+    ns.map_or(Value::Null, |ns| json!(ns / 1e6))
 }
 
 fn sourced(value: Option<f64>) -> Value {
@@ -290,6 +359,13 @@ pub fn build(opts: &Options) -> Result<Outcome, String> {
         })
         .collect();
     for side in sides.iter().filter(|s| s.failed.is_none()) {
+        if let Some(detail) = side.inputs.as_ref().and_then(unproven_inputs) {
+            failures.push(Failure {
+                scenario: format!("{}/{}", side.group, side.name),
+                check: "input_response".into(),
+                detail,
+            });
+        }
         if let Some(detail) = side.cadence.as_ref().and_then(unproven) {
             failures.push(Failure {
                 scenario: format!("{}/{}", side.group, side.name),
@@ -416,6 +492,10 @@ pub fn build(opts: &Options) -> Result<Outcome, String> {
             "bytes_per_frame": sourced(stats.bytes_per_frame),
             "primitives": side.primitives,
             "cadence": side.cadence_raw,
+            "inputs": side.inputs_raw,
+            "input_latency_p50_ms": ms(side.inputs.as_ref().and_then(|i| i.latency_p50_ns)),
+            "input_latency_p99_ms": ms(side.inputs.as_ref().and_then(|i| i.latency_p99_ns)),
+            "dispatch_p99_ms": ms(side.inputs.as_ref().and_then(|i| i.dispatch_p99_ns)),
             "checks": side.checks,
         }));
     }
@@ -708,6 +788,69 @@ mod tests {
             assert_eq!(run(&opts(&root)).unwrap(), 1);
             assert!(!root.join("target/benchkit/results.json").exists());
         }
+    }
+
+    fn side_inputs(root: &Path, scenario: &str, inputs: &str) {
+        side_with(root, scenario, "1", false, "wall-time", "null", 3);
+        let path = root.join(format!("target/benchkit/Demo/{scenario}.json"));
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(
+            &path,
+            text.replace(
+                "\"cadence\":null",
+                &format!("\"inputs\":{inputs},\"cadence\":null"),
+            ),
+        )
+        .unwrap();
+    }
+
+    fn inputs(frames: u64, responded: u64, moves: u64) -> String {
+        format!(
+            "{{\"min_response\":1,\"dispatched\":{{\"moves\":{moves},\"downs\":0,\"ups\":0,\"scrolls\":0,\"other\":0}},\"input_frames\":{frames},\"responded\":{responded},\"latency_ns\":{{\"p50\":100000,\"p90\":150000,\"p99\":300000,\"max\":400000}},\"dispatch_ns\":{{\"p50\":5000,\"p99\":9000,\"max\":9500}}}}"
+        )
+    }
+
+    #[test]
+    fn report_carries_input_latency_in_ms() {
+        let root = workspace("inputs-ok");
+        side_inputs(&root, "i", &inputs(10, 10, 10));
+        crit(&root, "i");
+        let out = build(&opts(&root)).unwrap();
+        assert!(out.failures.is_empty(), "{:?}", out.failures);
+        let row = &out.results["scenarios"][0];
+        assert_eq!(row["input_latency_p50_ms"], 0.1);
+        assert_eq!(row["input_latency_p99_ms"], 0.3);
+        assert_eq!(row["dispatch_p99_ms"], 0.009);
+        assert_eq!(row["inputs"]["responded"], 10);
+    }
+
+    #[test]
+    fn report_refuses_inputs_that_never_redrew_or_never_ran() {
+        for (frames, responded, moves, want) in [
+            (10, 4, 10, "4 of 10 input frames redrew"),
+            (0, 0, 0, "none were dispatched"),
+        ] {
+            let root = workspace("inputs-bad");
+            side_inputs(&root, "i", &inputs(frames, responded, moves));
+            crit(&root, "i");
+            let out = build(&opts(&root)).unwrap();
+            assert_eq!(out.failures.len(), 1, "{want}");
+            assert_eq!(out.failures[0].check, "input_response");
+            assert!(
+                out.failures[0].detail.contains(want),
+                "{:?}",
+                out.failures[0]
+            );
+        }
+    }
+
+    #[test]
+    fn report_leaves_input_metrics_null_without_inputs() {
+        let root = workspace("inputs-none");
+        side_with(&root, "n", "1", false, "wall-time", "null", 3);
+        crit(&root, "n");
+        let row = build(&opts(&root)).unwrap().results["scenarios"][0].clone();
+        assert!(row["inputs"].is_null() && row["input_latency_p99_ms"].is_null());
     }
 
     #[test]

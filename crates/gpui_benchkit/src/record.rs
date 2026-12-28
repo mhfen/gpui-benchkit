@@ -6,6 +6,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::check::Cadence;
+use crate::input::{quantile, InputStats};
 use crate::json::Json;
 
 /// Measurements for one scenario, merged across invocations.
@@ -27,6 +28,8 @@ pub struct ScenarioRecord {
     pub budget_ms: Option<f64>,
     /// Scaling curve this scenario belongs to: `(series, entities)`.
     pub scaling: Option<(String, u64)>,
+    /// Input dispatched during measurement; `Some` only when the scenario declared `inputs`.
+    pub inputs: Option<InputStats>,
     /// Names of the checks that ran.
     pub checks: Vec<&'static str>,
     /// Number of invocations merged into this record.
@@ -138,6 +141,7 @@ fn blank(rec: &ScenarioRecord) -> ScenarioRecord {
         excluded_ns: 0,
         primitives: BTreeMap::new(),
         cadence: None,
+        inputs: None,
         checks: Vec::new(),
         ..rec.clone()
     }
@@ -186,6 +190,7 @@ pub fn mark_failed_in(
         cadence: None,
         budget_ms: None,
         scaling: None,
+        inputs: None,
         checks: Vec::new(),
         invocations: 0,
     });
@@ -228,6 +233,65 @@ fn merge_into(acc: &mut ScenarioRecord, rec: &ScenarioRecord) {
         (None, Some(b)) => acc.cadence = Some(b.clone()),
         _ => {}
     }
+    match (&mut acc.inputs, &rec.inputs) {
+        (Some(a), Some(b)) => a.merge(b),
+        (None, Some(b)) => acc.inputs = Some(b.clone()),
+        _ => {}
+    }
+}
+
+fn inputs_json(inputs: &InputStats) -> Json {
+    let ints = |pairs: &[(&str, Option<u64>)]| {
+        Json::Obj(
+            pairs
+                .iter()
+                .map(|(k, v)| {
+                    (
+                        (*k).to_string(),
+                        v.map_or(Json::Null, |v| Json::Int(v.into())),
+                    )
+                })
+                .collect(),
+        )
+    };
+    let q = |samples: &[u64], q: f64| quantile(samples, q);
+    let max = |samples: &[u64]| samples.iter().copied().max();
+    let (lat, dis) = (&inputs.latency_ns, &inputs.dispatch_ns);
+    Json::Obj(vec![
+        (
+            "min_response".into(),
+            Json::Num(inputs.min_response.to_string().parse().unwrap_or(0.)),
+        ),
+        (
+            "dispatched".into(),
+            ints(&[
+                ("moves", Some(inputs.moves)),
+                ("downs", Some(inputs.downs)),
+                ("ups", Some(inputs.ups)),
+                ("scrolls", Some(inputs.scrolls)),
+                ("other", Some(inputs.other)),
+            ]),
+        ),
+        ("input_frames".into(), Json::Int(inputs.input_frames.into())),
+        ("responded".into(), Json::Int(inputs.responded().into())),
+        (
+            "latency_ns".into(),
+            ints(&[
+                ("p50", q(lat, 0.5)),
+                ("p90", q(lat, 0.9)),
+                ("p99", q(lat, 0.99)),
+                ("max", max(lat)),
+            ]),
+        ),
+        (
+            "dispatch_ns".into(),
+            ints(&[
+                ("p50", q(dis, 0.5)),
+                ("p99", q(dis, 0.99)),
+                ("max", max(dis)),
+            ]),
+        ),
+    ])
 }
 
 fn to_json(rec: &ScenarioRecord, failed: Option<&(String, String)>) -> Json {
@@ -264,6 +328,10 @@ fn to_json(rec: &ScenarioRecord, failed: Option<&(String, String)>) -> Json {
             ),
         ),
         ("cadence".into(), cadence),
+        (
+            "inputs".into(),
+            rec.inputs.as_ref().map_or(Json::Null, inputs_json),
+        ),
         (
             "budget_ms".into(),
             rec.budget_ms.map_or(Json::Null, Json::Num),
@@ -317,6 +385,7 @@ mod tests {
             cadence: None,
             budget_ms: None,
             scaling: None,
+            inputs: None,
             checks: vec!["quads"],
             invocations: 1,
         }
@@ -334,6 +403,36 @@ mod tests {
         assert!(text.contains("\"checks\":[\"quads\"]"), "{text}");
         let id = format!("\"run_id\":\"{}\"", run_id());
         assert!(text.contains(&id), "{text}");
+    }
+
+    #[test]
+    fn inputs_merge_across_invocations_and_serialize_quantiles() {
+        let dir = temp("inputs");
+        let inputs = |latency: Vec<u64>| {
+            let mut s = InputStats::new(0.5);
+            s.moves = latency.len() as u64;
+            s.input_frames = latency.len() as u64;
+            s.dispatch_ns = vec![10; latency.len()];
+            s.latency_ns = latency;
+            s
+        };
+        let mut a = rec("g", "inputs", 4);
+        a.inputs = Some(inputs(vec![100, 200]));
+        let mut b = rec("g", "inputs", 4);
+        b.inputs = Some(inputs(vec![300, 400]));
+        record_in(&dir, a).unwrap();
+        let text = fs::read_to_string(record_in(&dir, b).unwrap()).unwrap();
+        for want in [
+            "\"min_response\":0.5",
+            "\"dispatched\":{\"moves\":4",
+            "\"input_frames\":4,\"responded\":4",
+            "\"latency_ns\":{\"p50\":200,\"p90\":400,\"p99\":400,\"max\":400}",
+            "\"dispatch_ns\":{\"p50\":10,\"p99\":10,\"max\":10}",
+        ] {
+            assert!(text.contains(want), "{want} not in {text}");
+        }
+        let plain = fs::read_to_string(record_in(&dir, rec("g", "plain", 1)).unwrap()).unwrap();
+        assert!(plain.contains("\"inputs\":null"), "{plain}");
     }
 
     #[test]

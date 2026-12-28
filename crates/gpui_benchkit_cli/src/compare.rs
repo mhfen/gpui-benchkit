@@ -33,23 +33,40 @@ struct Metric {
     key: &'static str,
     is_ms: bool,
     gpu_only: bool,
+    /// Null in both documents skips the metric; null in only one is an error.
+    optional: bool,
 }
 
-const METRICS: [Metric; 3] = [
+const METRICS: [Metric; 5] = [
     Metric {
         key: "cpu_excl_mean_ms",
         is_ms: true,
         gpu_only: false,
+        optional: false,
     },
     Metric {
         key: "allocs_per_frame",
         is_ms: false,
         gpu_only: false,
+        optional: false,
     },
     Metric {
         key: "gpu_mean_ms",
         is_ms: true,
         gpu_only: true,
+        optional: false,
+    },
+    Metric {
+        key: "input_latency_p50_ms",
+        is_ms: true,
+        gpu_only: false,
+        optional: true,
+    },
+    Metric {
+        key: "input_latency_p99_ms",
+        is_ms: true,
+        gpu_only: false,
+        optional: true,
     },
 ];
 
@@ -163,6 +180,34 @@ fn evaluate(base: &Value, new: &Value, opts: &Options) -> Result<Vec<Row>, Strin
             .get(name)
             .ok_or_else(|| format!("scenario {name} is in BASE but missing from NEW"))?;
         for metric in METRICS.iter().filter(|m| opts.gpu || !m.gpu_only) {
+            if metric.optional {
+                let present = |row: &Value| metric_value(row, metric.key);
+                let (b, n) = (present(base_row)?, present(new_row)?);
+                match (b, n) {
+                    (None, None) => continue,
+                    (Some(b), Some(n)) => {
+                        rows.push(Row {
+                            scenario: name.clone(),
+                            metric: metric.key,
+                            base: b,
+                            new: n,
+                            regressed: regressed(b, n, metric, opts),
+                        });
+                        continue;
+                    }
+                    (b, _) => {
+                        let (has, lacks) = if b.is_some() {
+                            ("BASE", "NEW")
+                        } else {
+                            ("NEW", "BASE")
+                        };
+                        return Err(format!(
+                            "{name}: `{}` is in {has} but not {lacks}; the scenarios dispatch different input",
+                            metric.key
+                        ));
+                    }
+                }
+            }
             let b = required(base_row, "BASE", name, metric.key, &opts.base)?;
             let n = required(new_row, "NEW", name, metric.key, &opts.new)?;
             rows.push(Row {
@@ -268,6 +313,35 @@ mod tests {
     fn compare_flags_regression() {
         assert_eq!(exec(&simple(10.0), &simple(10.6), |_| {}), Ok(1));
         assert_eq!(exec(&simple(10.0), &simple(10.4), |_| {}), Ok(0));
+    }
+
+    fn with_input(mut doc: Value, p50: f64, p99: f64) -> Value {
+        doc["scenarios"][0]["input_latency_p50_ms"] = json!(p50);
+        doc["scenarios"][0]["input_latency_p99_ms"] = json!(p99);
+        doc
+    }
+
+    #[test]
+    fn compare_gates_input_latency_p99() {
+        let base = with_input(simple(10.0), 1.0, 2.0);
+        assert_eq!(
+            exec(&base, &with_input(simple(10.0), 1.0, 2.05), |_| {}),
+            Ok(0)
+        );
+        assert_eq!(
+            exec(&base, &with_input(simple(10.0), 1.0, 2.5), |_| {}),
+            Ok(1)
+        );
+    }
+
+    #[test]
+    fn compare_skips_input_metrics_absent_in_both_and_errors_on_one() {
+        assert_eq!(exec(&simple(10.0), &simple(10.0), |_| {}), Ok(0));
+        let err = exec(&with_input(simple(10.0), 1.0, 2.0), &simple(10.0), |_| {}).unwrap_err();
+        assert!(
+            err.contains("input_latency_p50_ms") && err.contains("in BASE but not NEW"),
+            "{err}"
+        );
     }
 
     #[test]

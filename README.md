@@ -86,7 +86,7 @@ gpui::bench_main!(benches);
 
 Naming contract: the spec's group must equal `#[gpui::bench(group = ..)]` and its name the input's `Display` (here `n.to_string()`), because `report` finds criterion's `App/n/2000` data by `group/<input_name>/name`. A mismatch fails `report` with "no criterion data". Seeded inputs (`input/seed-N`) add a path level and are unsupported. Names containing `/`, `..`, `?"*<>:|^` or over 64 bytes panic in `ScenarioSpec::new`.
 
-`validate` receives a `Validation { stats, phase, window, cx, cadence }` and runs before (`Phase::Pre`) and after (`Phase::Post`) measurement; `Err` panics with scenario and check name. A scene with no primitives always fails (`scene_nonempty`).
+`validate` receives a `Validation { stats, phase, window, cx, cadence, inputs }` and runs before (`Phase::Pre`) and after (`Phase::Post`) measurement; `Err` panics with scenario and check name. A scene with no primitives always fails (`scene_nonempty`).
 
 To prove an update cadence, declare it and feed the app's update tick from the frame closure:
 
@@ -96,6 +96,17 @@ let spec = ScenarioSpec::new("App", n.to_string()).cadence(1.0 / 6.0, 0.25);
 ```
 
 The first measured tick is a baseline; the verdict needs `ceil(1 / tolerance)` push intervals. A declared cadence that fails in one invocation panics, and `report` refuses one whose merged total is unproven or never fed.
+
+To measure interaction, declare inputs and queue events from the frame closure; the kit dispatches them after the closure returns, with the root view released:
+
+```rust
+let spec = ScenarioSpec::new("App", "hover").inputs(1.0); // every input frame must redraw
+// in the frame closure:
+frame.input(input::mouse_move(point_over_enemy));
+frame.input_all(input::click(point_over_enemy)); // also input::drag, input::scroll
+```
+
+`report` carries `input_latency_p50_ms`, `input_latency_p99_ms` and `dispatch_p99_ms`, and refuses a scenario whose input never reached a handler that invalidated the window (`input_response`). The latency is work latency, not display latency: from the start of `dispatch_event` to the end of the present of the frame that reflects it, in an unpaced headless loop with no vsync or OS event delivery. Events of one frame share one sample. `compare` gates the input percentiles; a scenario with inputs in only one of the two results files is an error.
 
 To enforce a frame-time budget, declare it with `.budget_ms(16.7)` (60 Hz). `report` fails the run when the p95 of gpui's per-frame `window dirty-to-draw` time exceeds it (exactly at budget passes). That histogram covers all observed iterations, including Criterion warmup and calibration, and is a real per-frame percentile, unlike `cpu_sample_p95_ms`. `report` still writes `results.json` (`frame_p95_ms`, and `budget` with `budget_ms`, `frame_p95_ms`, `ok`) and exits 1 naming the scenarios over budget. A budget with no `--log`, or a log without the histogram, is refused as unproven. `--test` runs do not enforce it.
 

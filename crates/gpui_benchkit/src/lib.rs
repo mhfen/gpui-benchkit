@@ -10,6 +10,7 @@ pub mod check;
 pub mod clock;
 /// Exclusion of setup work from measurements.
 pub mod exclude;
+pub mod input;
 pub(crate) mod json;
 /// Per-scenario side files consumed by the report CLI.
 pub mod record;
