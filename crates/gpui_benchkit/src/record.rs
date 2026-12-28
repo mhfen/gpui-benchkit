@@ -11,6 +11,7 @@ use crate::json::Json;
 
 /// Measurements for one scenario, merged across invocations.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ScenarioRecord {
     /// Criterion group name.
     pub group: String,

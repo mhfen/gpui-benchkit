@@ -35,6 +35,8 @@ struct Metric {
     gpu_only: bool,
     /// Null in both documents skips the metric; null in only one is an error.
     optional: bool,
+    /// Must be a non-negative integer, as `report` writes it.
+    count: bool,
 }
 
 const METRICS: [Metric; 6] = [
@@ -43,36 +45,42 @@ const METRICS: [Metric; 6] = [
         is_ms: true,
         gpu_only: false,
         optional: false,
+        count: false,
     },
     Metric {
         key: "allocs_per_frame",
         is_ms: false,
         gpu_only: false,
         optional: false,
+        count: false,
     },
     Metric {
         key: "gpu_mean_ms",
         is_ms: true,
         gpu_only: true,
         optional: false,
+        count: false,
     },
     Metric {
         key: "input_latency_p50_ms",
         is_ms: true,
         gpu_only: false,
         optional: true,
+        count: false,
     },
     Metric {
         key: "input_latency_p99_ms",
         is_ms: true,
         gpu_only: false,
         optional: true,
+        count: false,
     },
     Metric {
         key: "batches",
         is_ms: false,
         gpu_only: false,
         optional: true,
+        count: true,
     },
 ];
 
@@ -120,6 +128,17 @@ fn metric_value(row: &Value, key: &str) -> Result<Option<f64>, String> {
         .as_f64()
         .map(Some)
         .ok_or_else(|| format!("`{key}` is not a number: {field}"))
+}
+
+fn count_value(row: &Value, key: &str) -> Result<Option<f64>, String> {
+    let field = match row.get(key) {
+        None | Some(Value::Null) => return Ok(None),
+        Some(f) => f,
+    };
+    field
+        .as_u64()
+        .map(|n| Some(n as f64))
+        .ok_or_else(|| format!("`{key}` must be a non-negative integer: {field}"))
 }
 
 fn required(
@@ -187,8 +206,15 @@ fn evaluate(base: &Value, new: &Value, opts: &Options) -> Result<Vec<Row>, Strin
             .ok_or_else(|| format!("scenario {name} is in BASE but missing from NEW"))?;
         for metric in METRICS.iter().filter(|m| opts.gpu || !m.gpu_only) {
             if metric.optional {
-                let present = |row: &Value| metric_value(row, metric.key);
-                let (b, n) = (present(base_row)?, present(new_row)?);
+                let present = |row: &Value, side: &str| {
+                    let value = if metric.count {
+                        count_value(row, metric.key)
+                    } else {
+                        metric_value(row, metric.key)
+                    };
+                    value.map_err(|e| format!("{name}: {side} {e}"))
+                };
+                let (b, n) = (present(base_row, "BASE")?, present(new_row, "NEW")?);
                 match (b, n) {
                     (None, None) => continue,
                     (Some(b), Some(n)) => {
@@ -362,6 +388,24 @@ mod tests {
         assert_eq!(exec(&base, &same, |o| o.noise_floor_ms = 100.0), Ok(0));
         let more = with_batches(simple(10.0), 30);
         assert_eq!(exec(&base, &more, |o| o.noise_floor_ms = 100.0), Ok(1));
+    }
+
+    #[test]
+    fn compare_refuses_invalid_batch_counts_in_either_file() {
+        let good = with_batches(simple(10.0), 20);
+        for bad in [json!(-1), json!(1.5)] {
+            let mut doc = simple(10.0);
+            doc["scenarios"][0]["batches"] = bad.clone();
+            for (base, new, side) in [(&good, &doc, "NEW"), (&doc, &good, "BASE")] {
+                let err = exec(base, new, |_| {}).unwrap_err();
+                assert!(
+                    err.contains(&format!(
+                        "a: {side} `batches` must be a non-negative integer: {bad}"
+                    )),
+                    "{err}"
+                );
+            }
+        }
     }
 
     #[test]
