@@ -1,0 +1,34 @@
+# Changelog
+
+All notable changes are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
+
+## [Unreleased]
+
+## [0.2.0] - 2026-12-28
+
+Upgrade both crates together: 0.2's `report` won't read benchmark data written by 0.1.
+
+### Added
+
+- `ScenarioSpec::budget_ms(ms)`: `report` exits 1 when a scenario's p95 frame time is over budget.
+- `ScenarioSpec::scaling(series, entities)`: `report` prints ms per 1k entities and warns on superlinear growth (`--scaling-factor`, default 1.5).
+- `Frame::input` with `input::{mouse_move, click, drag, scroll}` and `ScenarioSpec::inputs(min_response)`: measures input-to-frame work latency; input that never redraws fails the bench.
+
+### Changed
+
+- docs.rs builds with the `bench` feature; every public item is documented.
+
+## [0.1.0] - 2026-12-28
+
+First release.
+
+### Added
+
+- `bench_view`: virtual 60 Hz clock, pre/post validation, cadence proof; failed checks write no numbers.
+- `gpui-benchkit report`: merges criterion output, side files and gpui's stderr report into versioned JSON.
+- `gpui-benchkit compare`: exits 1 on regression.
+- `gpui-benchkit doctor`: catches the missing `font-kit` trap (blank text, passing tests).
+
+[Unreleased]: https://github.com/mhfen/gpui-benchkit/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/mhfen/gpui-benchkit/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/mhfen/gpui-benchkit/releases/tag/v0.1.0

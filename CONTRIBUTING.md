@@ -16,6 +16,7 @@ All four must pass; CI runs them on macOS and Linux.
 - **Dependencies:** library depends on `gpui` and `gpui_platform` only; CLI adds `serde_json` only. New dependencies need a strong case in the PR.
 - **Tests:** every fix and feature comes with a test that fails without it.
 - **Numbers can't lie:** a reported figure must be backed by a check that ran. Anything parsed rather than read from an API is labeled `"source": "stderr"`.
+- **Changelog:** user-visible changes add a line under `Unreleased` in `CHANGELOG.md`.
 - **Commits:** [Conventional Commits](https://www.conventionalcommits.org), imperative and short. PRs are squash-merged.
 
 ## New gpui version
@@ -29,8 +30,10 @@ The nightly CI job builds against gpui `main` via `[patch.crates-io]` and flags 
 ## Releasing
 
 1. Bump `version` in `[workspace.package]`; add a `COMPATIBILITY.md` row.
-2. `cargo publish -p gpui_benchkit`, then `cargo publish -p gpui_benchkit_cli`.
-3. Tag `vX.Y.Z`.
+2. In `CHANGELOG.md`, rename `Unreleased` to the new version and date, add a fresh `Unreleased`, and update the compare links.
+3. `cargo publish -p gpui_benchkit --dry-run` and the same for `gpui_benchkit_cli`.
+4. Merge, then `cargo publish -p gpui_benchkit` followed by `cargo publish -p gpui_benchkit_cli`.
+5. Tag `vX.Y.Z` and create a GitHub release from the changelog entry.
 
 ## Security
 
