@@ -7,7 +7,7 @@ All notable changes are documented here. Format follows [Keep a Changelog](https
 ### Changed
 
 - Breaking: `SceneStats` is now `#[non_exhaustive]` and gains public fields `batches` and `batches_by_kind`, so it can no longer be built with a struct literal outside the crate; later fields will not break callers.
-- Breaking: `record::ScenarioRecord` is now `#[non_exhaustive]` and gains `batches`; `bench_view` is the supported way to record, so it can no longer be built outside the crate. Use `bench_view` instead of calling `record` directly.
+- Breaking: `record::record`, `record::record_in` and `ScenarioRecord` are now crate-private; `bench_view` is the supported way to record.
 
 ### Added
 

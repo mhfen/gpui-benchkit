@@ -25,4 +25,4 @@ pub mod view;
 
 pub use clock::VirtualClock;
 pub use exclude::Excluded;
-pub use record::{record, run_id, ScenarioRecord};
+pub use record::run_id;

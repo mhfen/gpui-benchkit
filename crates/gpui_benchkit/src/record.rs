@@ -11,8 +11,7 @@ use crate::json::Json;
 
 /// Measurements for one scenario, merged across invocations.
 #[derive(Debug, Clone)]
-#[non_exhaustive]
-pub struct ScenarioRecord {
+pub(crate) struct ScenarioRecord {
     /// Criterion group name.
     pub group: String,
     /// Scenario name.
@@ -142,7 +141,7 @@ fn check_key(group: &str, scenario: &str) -> io::Result<()> {
 }
 
 /// Merges `rec` into the process-wide record and writes its side file under the cargo target directory.
-pub fn record(rec: ScenarioRecord) -> io::Result<PathBuf> {
+pub(crate) fn record(rec: ScenarioRecord) -> io::Result<PathBuf> {
     record_in(&target_dir()?, rec)
 }
 
@@ -164,7 +163,7 @@ fn blank(rec: &ScenarioRecord) -> ScenarioRecord {
 }
 
 /// Like [`record`], writing under `target` instead.
-pub fn record_in(target: &Path, rec: ScenarioRecord) -> io::Result<PathBuf> {
+pub(crate) fn record_in(target: &Path, rec: ScenarioRecord) -> io::Result<PathBuf> {
     check_key(&rec.group, &rec.scenario)?;
     // The lock is held through the write so snapshots reach disk in merge order.
     let mut map = ACCUMULATED.lock().unwrap_or_else(|e| e.into_inner());
