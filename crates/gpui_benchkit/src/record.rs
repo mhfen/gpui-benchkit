@@ -58,6 +58,9 @@ pub fn target_dir() -> io::Result<PathBuf> {
         })
 }
 
+/// Side-file schema; `report` refuses any other.
+pub const SIDE_SCHEMA: i128 = 2;
+
 const MAX_COMPONENT_BYTES: usize = 64;
 const UNSAFE_CHARS: &str = "/\\?\"*<>:|^";
 
@@ -193,20 +196,22 @@ fn merge_into(acc: &mut ScenarioRecord, rec: &ScenarioRecord) {
 }
 
 fn to_json(rec: &ScenarioRecord, failed: Option<&(String, String)>) -> Json {
+    // f32 settings print as written (1/6 is not widened to 0.1666666716...).
+    let shortest = |v: f32| Json::Num(v.to_string().parse().unwrap_or(f64::from(v)));
     let cadence = match &rec.cadence {
         None => Json::Null,
         Some(c) => Json::Obj(vec![
+            ("expected".into(), shortest(c.expected_per_frame())),
+            ("tolerance".into(), shortest(c.tolerance())),
+            ("min_pushes".into(), Json::Int(c.min_pushes().into())),
             ("pushes".into(), Json::Int(c.pushes().into())),
             ("span".into(), Json::Int(c.span().into())),
-            (
-                "ratio".into(),
-                c.ratio().map_or(Json::Null, |r| Json::Num(r.into())),
-            ),
+            ("ratio".into(), c.ratio().map_or(Json::Null, Json::Num)),
             ("ok".into(), c.ok().map_or(Json::Null, Json::Bool)),
         ]),
     };
     let mut fields = vec![
-        ("schema".into(), Json::Int(1)),
+        ("schema".into(), Json::Int(SIDE_SCHEMA)),
         ("run_id".into(), Json::Str(run_id().to_string())),
         ("group".into(), Json::Str(rec.group.clone())),
         ("scenario".into(), Json::Str(rec.scenario.clone())),
@@ -347,8 +352,8 @@ mod tests {
         let dir = temp("prim");
         let mut a = rec("g", "prim", 1);
         a.primitives.insert("quads", 100);
-        let mut c = Cadence::new(1.0, 0.1);
-        for f in 0..5 {
+        let mut c = Cadence::new(1.0, 0.25);
+        for f in 0..6 {
             c.observe(f + 1, f);
         }
         a.cadence = Some(c.clone());
@@ -358,8 +363,23 @@ mod tests {
         b.cadence = Some(c);
         let text = fs::read_to_string(record_in(&dir, b).unwrap()).unwrap();
         assert!(text.contains("\"primitives\":{\"quads\":100}"), "{text}");
+        assert!(text.contains("\"schema\":2"), "{text}");
         assert!(
-            text.contains("\"cadence\":{\"pushes\":8,\"span\":8,\"ratio\":1,\"ok\":true}"),
+            text.contains(
+                "\"cadence\":{\"expected\":1,\"tolerance\":0.25,\"min_pushes\":4,\"pushes\":8,\"span\":8,\"ratio\":1,\"ok\":true}"
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn declared_cadence_is_never_null_and_expected_is_not_widened() {
+        let dir = temp("declared");
+        let mut r = rec("g", "declared", 1);
+        r.cadence = Some(Cadence::new(1.0 / 6.0, 0.25));
+        let text = fs::read_to_string(record_in(&dir, r).unwrap()).unwrap();
+        assert!(
+            text.contains("\"expected\":0.16666667,\"tolerance\":0.25,\"min_pushes\":4,\"pushes\":0,\"span\":0,\"ratio\":null,\"ok\":null"),
             "{text}"
         );
     }

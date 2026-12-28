@@ -41,14 +41,16 @@ pub fn quads_per_entity(
     ))
 }
 
-/// Update-push cadence: pushes per frame between the first and last push.
+/// Update-push cadence: pushes per frame, measured over the intervals between pushes.
+///
+/// The first tick is only a baseline. A verdict needs `min_pushes()` intervals so that the
+/// whole-frame quantization error (at most one frame per span) stays inside the tolerance.
 #[derive(Debug, Clone)]
 pub struct Cadence {
     expected_per_frame: f32,
     tolerance: f32,
     last_tick: Option<u64>,
-    first_frame: u64,
-    last_frame: u64,
+    last_push: Option<u64>,
     pushes: u64,
     span: u64,
 }
@@ -59,50 +61,67 @@ impl Cadence {
             expected_per_frame,
             tolerance,
             last_tick: None,
-            first_frame: 0,
-            last_frame: 0,
+            last_push: None,
             pushes: 0,
             span: 0,
         }
     }
 
+    /// Feeds the app's update tick as seen on a measured `frame`.
     pub fn observe(&mut self, tick: u64, frame: u64) {
-        if self.last_tick == Some(tick) {
-            return;
+        match self.last_tick.replace(tick) {
+            None => return,
+            Some(previous) if previous == tick => return,
+            Some(_) => {}
         }
-        if self.last_tick.is_none() {
-            self.first_frame = frame;
-        } else {
+        if let Some(previous) = self.last_push.replace(frame) {
             self.pushes += 1;
+            self.span += frame.saturating_sub(previous);
         }
-        self.last_tick = Some(tick);
-        self.last_frame = frame;
-        self.span = self.last_frame.saturating_sub(self.first_frame);
     }
 
-    /// Pushes after the first.
+    pub fn expected_per_frame(&self) -> f32 {
+        self.expected_per_frame
+    }
+
+    pub fn tolerance(&self) -> f32 {
+        self.tolerance
+    }
+
+    /// Push intervals needed before `ok` gives a verdict: `ceil(1 / tolerance)`.
+    pub fn min_pushes(&self) -> u64 {
+        // The epsilon keeps f32 noise (1 / 0.1f32 is 9.99999985) from rounding to a worse bound.
+        (1.0 / f64::from(self.tolerance) - 1e-6).ceil().max(1.0) as u64
+    }
+
+    /// Push intervals observed.
     pub fn pushes(&self) -> u64 {
         self.pushes
     }
 
-    /// Frames between the first and last push.
+    /// Frames covered by those intervals.
     pub fn span(&self) -> u64 {
         self.span
     }
 
-    pub fn ratio(&self) -> Option<f32> {
+    pub fn ratio(&self) -> Option<f64> {
         if self.pushes == 0 || self.span == 0 {
             return None;
         }
-        Some(self.pushes as f32 / self.span as f32)
+        Some(self.pushes as f64 / self.span as f64)
     }
 
+    /// `None` until `min_pushes()` intervals were seen.
     pub fn ok(&self) -> Option<bool> {
+        if self.pushes < self.min_pushes() {
+            return None;
+        }
+        let expected = f64::from(self.expected_per_frame);
         let ratio = self.ratio()?;
-        Some((ratio - self.expected_per_frame).abs() <= self.expected_per_frame * self.tolerance)
+        Some((ratio - expected).abs() <= expected * f64::from(self.tolerance))
     }
 
-    /// Sums pushes and spans; the gap between runs is never counted.
+    /// Sums intervals and spans; the gap between runs is never counted.
     pub fn merge(&mut self, other: &Cadence) {
         self.pushes += other.pushes;
         self.span += other.span;
@@ -113,12 +132,10 @@ impl Cadence {
 mod tests {
     use super::*;
 
-    fn run(every: u64, pushes: u64, c: &mut Cadence) {
-        for i in 0..pushes {
-            c.observe(i + 1, i * every);
-            for f in 1..every {
-                c.observe(i + 1, i * every + f);
-            }
+    /// Ticks change every `every` frames, starting with the baseline at frame 0.
+    fn run(every: u64, frames: u64, c: &mut Cadence) {
+        for f in 0..frames {
+            c.observe(f / every + 1, f);
         }
     }
 
@@ -130,50 +147,83 @@ mod tests {
     }
 
     #[test]
-    fn cadence_needs_two_pushes_and_span() {
+    fn first_tick_is_baseline_only() {
         let mut c = Cadence::new(1.0 / 6.0, 0.25);
-        for f in 0..5 {
-            c.observe(1, f);
-        }
-        assert_eq!(c.ratio(), None);
-        assert_eq!(c.ok(), None);
+        c.observe(1, 0);
+        assert_eq!((c.pushes(), c.span()), (0, 0));
+        // One frame, one tick change: the criterion calibration case gives no verdict.
+        c.observe(2, 1);
+        assert_eq!((c.pushes(), c.span()), (0, 0));
+        assert_eq!((c.ratio(), c.ok()), (None, None));
+    }
 
+    #[test]
+    fn min_pushes_is_inverse_tolerance() {
+        for (tol, want) in [(0.25, 4), (0.1, 10), (0.2, 5), (0.3, 4), (1.0, 1)] {
+            assert_eq!(Cadence::new(1.0, tol).min_pushes(), want, "{tol}");
+        }
+    }
+
+    #[test]
+    fn run_starting_mid_interval_reads_exact() {
         let mut c = Cadence::new(1.0 / 6.0, 0.25);
-        run(6, 5, &mut c);
-        assert_eq!(c.pushes(), 4);
-        assert_eq!(c.span(), 24);
-        assert_eq!(c.ratio(), Some(4.0 / 24.0));
+        // Baseline at frame 0, first push at frame 2, then every 6 frames.
+        for f in 0..40u64 {
+            c.observe(if f < 2 { 1 } else { (f - 2) / 6 + 2 }, f);
+        }
+        assert_eq!(c.ratio(), Some(1.0 / 6.0));
+        assert_eq!(c.ok(), Some(true));
+    }
+
+    #[test]
+    fn no_verdict_before_min_pushes() {
+        let mut c = Cadence::new(1.0 / 6.0, 0.25);
+        run(6, 6 * 4, &mut c);
+        assert_eq!(c.pushes(), 2);
+        assert_eq!(c.ok(), None);
     }
 
     #[test]
     fn cadence_tolerance() {
         let mut c = Cadence::new(1.0 / 6.0, 0.25);
-        run(6, 5, &mut c);
+        run(6, 6 * 7, &mut c);
+        assert_eq!(c.pushes(), 5);
         assert_eq!(c.ok(), Some(true));
         let mut c = Cadence::new(1.0 / 6.0, 0.25);
-        run(4, 7, &mut c);
+        run(4, 4 * 8, &mut c);
         assert_eq!(c.ok(), Some(false));
     }
 
     #[test]
     fn cadence_merge_sums_runs() {
         let mut a = Cadence::new(1.0 / 6.0, 0.25);
-        run(6, 5, &mut a);
+        run(6, 6 * 7, &mut a);
         let mut b = Cadence::new(1.0 / 6.0, 0.25);
-        run(6, 5, &mut b);
+        run(6, 6 * 7, &mut b);
         a.merge(&b);
-        assert_eq!((a.pushes(), a.span()), (8, 48));
-        assert_eq!(a.ratio(), Some(8.0 / 48.0));
+        assert_eq!((a.pushes(), a.span()), (10, 60));
+        assert_eq!(a.ratio(), Some(10.0 / 60.0));
 
         let mut slow = Cadence::new(1.0 / 6.0, 0.25);
-        run(6, 5, &mut slow);
+        run(6, 6 * 7, &mut slow);
         let mut fast = Cadence::new(1.0 / 6.0, 0.25);
-        run(2, 13, &mut fast);
+        run(2, 2 * 21, &mut fast);
         slow.merge(&fast);
-        assert_eq!((slow.pushes(), slow.span()), (16, 48));
-        let r = slow.ratio().unwrap();
-        assert!(r > 1.0 / 6.0 && r < 0.5);
+        assert_eq!((slow.pushes(), slow.span()), (24, 68));
         assert_eq!(slow.ok(), Some(false));
+    }
+
+    #[test]
+    fn observing_after_merge_keeps_the_span() {
+        let mut a = Cadence::new(1.0 / 6.0, 0.25);
+        run(6, 6 * 7, &mut a);
+        let mut b = Cadence::new(1.0 / 6.0, 0.25);
+        run(6, 6 * 7, &mut b);
+        a.merge(&b);
+        let (pushes, span) = (a.pushes(), a.span());
+        a.observe(100, 41);
+        a.observe(101, 47);
+        assert_eq!((a.pushes(), a.span()), (pushes + 2, span + 11));
     }
 
     #[test]

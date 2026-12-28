@@ -15,11 +15,13 @@ const QUAD: f32 = 8.;
 const PITCH: f32 = 9.;
 const COLUMNS: usize = 128;
 const MIN_LIVE_PERCENT: u64 = 90;
+const PUSH_EVERY_FRAMES: u64 = 4;
 
 struct GridView {
     n: usize,
     rounded: bool,
     t: f32,
+    ticks: u64,
 }
 
 impl Render for GridView {
@@ -89,7 +91,8 @@ fn demos() -> Vec<Demo> {
 #[gpui::bench(inputs = demos(), input_name = "scenario", group = "Demo", fps = 250)]
 fn demo(demo: &Demo, cx: &mut BenchAppContext) {
     let demo = *demo;
-    let spec = ScenarioSpec::new(GROUP, demo.to_string());
+    let spec =
+        ScenarioSpec::new(GROUP, demo.to_string()).cadence(1. / PUSH_EVERY_FRAMES as f32, 0.25);
     bench_view(
         cx,
         &spec,
@@ -97,10 +100,17 @@ fn demo(demo: &Demo, cx: &mut BenchAppContext) {
             n: demo.n,
             rounded: demo.rounded,
             t: 0.,
+            ticks: 0,
         },
-        |view, _, _, _| view.t += 0.05,
-        |view, stats| {
-            let quads = stats.primitives["quads"];
+        |view, frame, _, _| {
+            view.t += 0.05;
+            if frame.index % PUSH_EVERY_FRAMES == 0 {
+                view.ticks += 1;
+            }
+            frame.tick(view.ticks);
+        },
+        |view, v| {
+            let (stats, quads) = (v.stats, v.stats.primitives["quads"]);
             let want = view.n as u64 * MIN_LIVE_PERCENT / 100;
             if quads < want {
                 return Err(format!("only {quads} quads for {} entities", view.n));
