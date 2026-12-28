@@ -13,6 +13,7 @@ const USAGE: &str = "usage: gpui-benchkit report [--target DIR] [--lockfile PATH
                               [--scaling-factor F=1.5]
        gpui-benchkit compare BASE NEW [--threshold PCT=5] [--noise-floor-ms MS=0.05] [--gpu] [--force] [--markdown]
        gpui-benchkit doctor [--manifest-path P] [--json] [--verbose]
+       gpui-benchkit --version
 
   --target       dir holding benchkit/ and criterion/; default $CARGO_TARGET_DIR, else <lockfile's
                  workspace>/target
@@ -153,6 +154,10 @@ fn dispatch(mut args: impl Iterator<Item = String>) -> Result<i32, String> {
             None => help(),
         },
         Some("--help" | "-h") => help(),
+        Some("--version" | "-V") => {
+            println!("gpui-benchkit {}", env!("CARGO_PKG_VERSION"));
+            Ok(0)
+        }
         _ => Err(USAGE.to_string()),
     }
 }

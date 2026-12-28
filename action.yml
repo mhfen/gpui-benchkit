@@ -45,10 +45,10 @@ runs:
         if [ -n "$CLI_GIT_REF" ]; then
           repo=https://github.com/mhfen/gpui-benchkit
           if [[ "$CLI_GIT_REF" =~ ^[0-9a-f]{7,40}$ ]]; then
-            cargo install --locked --git "$repo" --rev "$CLI_GIT_REF" gpui_benchkit_cli
+            cargo install --locked --force --git "$repo" --rev "$CLI_GIT_REF" gpui_benchkit_cli
           else
-            cargo install --locked --git "$repo" --branch "$CLI_GIT_REF" gpui_benchkit_cli ||
-              cargo install --locked --git "$repo" --tag "$CLI_GIT_REF" gpui_benchkit_cli
+            cargo install --locked --force --git "$repo" --branch "$CLI_GIT_REF" gpui_benchkit_cli ||
+              cargo install --locked --force --git "$repo" --tag "$CLI_GIT_REF" gpui_benchkit_cli
           fi
           exit 0
         fi
@@ -56,8 +56,13 @@ runs:
           echo "::error::cli-version '$CLI_VERSION' is not a version number"
           exit 2
         fi
-        # No-op when this version is already in ~/.cargo/bin, so caching that directory skips the build.
-        cargo install --locked --version "=$CLI_VERSION" gpui_benchkit_cli
+        # A cached ~/.cargo/bin/gpui-benchkit alone is enough: skip the build when it is the wanted version.
+        installed=$(gpui-benchkit --version 2>/dev/null || true)
+        if [ "$installed" = "gpui-benchkit $CLI_VERSION" ]; then
+          echo "gpui-benchkit $CLI_VERSION already installed"
+          exit 0
+        fi
+        cargo install --locked --force --version "=$CLI_VERSION" gpui_benchkit_cli
 
     - name: Compare
       id: compare

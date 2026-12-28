@@ -179,7 +179,7 @@ jobs:
 - Pin the action to a release tag; its default `cli-version` is that release's CLI, so the two stay matched. There is no floating `v0` tag (0.x minors break). Other inputs: `threshold`, `noise-floor-ms`, `comment` (`false` for summary only), `cli-git-ref` (install the CLI from a branch, tag or sha of this repo instead of crates.io).
 - Fork PRs get a read-only token: the result is in the job summary only and the comment step is skipped without failing. The regression still fails the job.
 - Hosted runners are noisy; raise `threshold` or `noise-floor-ms` if you see flapping, or bench on a dedicated runner.
-- The action installs with `cargo install --locked`, which is a no-op when that version is already in `~/.cargo/bin`; cache that directory to skip the build.
+- The action skips the install when `gpui-benchkit --version` already reports the wanted version, so caching `~/.cargo/bin/gpui-benchkit` is enough to skip the build; any other version is replaced. `cli-git-ref` always reinstalls.
 
 ## Limitations
 
