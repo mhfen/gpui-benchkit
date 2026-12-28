@@ -12,7 +12,10 @@ use crate::stderr::{self, StderrStats};
 
 #[derive(Debug, Clone)]
 pub struct Options {
-    pub target: PathBuf,
+    /// Explicit `--target`; wins over `target_env`.
+    pub target: Option<PathBuf>,
+    /// `CARGO_TARGET_DIR`, passed in so it is testable; else `<workspace>/target`.
+    pub target_env: Option<PathBuf>,
     /// Explicit `Cargo.lock`; else the nearest one above the current directory.
     pub lockfile: Option<PathBuf>,
     pub log: Option<PathBuf>,
@@ -26,7 +29,8 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            target: PathBuf::new(),
+            target: None,
+            target_env: None,
             lockfile: None,
             log: None,
             out: None,
@@ -47,6 +51,8 @@ pub struct Failure {
 #[derive(Debug)]
 pub struct Outcome {
     pub results: Value,
+    /// The resolved target dir.
+    pub target: PathBuf,
     pub failures: Vec<Failure>,
     /// Scenarios over their declared budget; their numbers are still written.
     pub over_budget: Vec<Failure>,
@@ -311,6 +317,14 @@ fn resolve_lockfile(explicit: Option<&Path>, cwd: &Path) -> Result<PathBuf, Stri
         })
 }
 
+/// `--target`, else `CARGO_TARGET_DIR` (where the library writes), else `<workspace>/target`.
+fn resolve_target(opts: &Options, workspace: &Path) -> PathBuf {
+    opts.target
+        .clone()
+        .or_else(|| opts.target_env.clone())
+        .unwrap_or_else(|| workspace.join("target"))
+}
+
 pub fn build(opts: &Options) -> Result<Outcome, String> {
     let cwd = std::env::current_dir().map_err(|e| format!("current directory: {e}"))?;
     let lock_path = resolve_lockfile(opts.lockfile.as_deref(), &cwd)?
@@ -329,7 +343,8 @@ pub fn build(opts: &Options) -> Result<Outcome, String> {
         json!(results::git_rev(&workspace)?)
     };
 
-    let all = side_files(&opts.target)?
+    let target = resolve_target(opts, &workspace);
+    let all = side_files(&target)?
         .iter()
         .map(|p| read_side(p))
         .collect::<Result<Vec<_>, _>>()?;
@@ -353,7 +368,7 @@ pub fn build(opts: &Options) -> Result<Outcome, String> {
     if sides.is_empty() {
         return Err(format!(
             "no side files under {}/benchkit for workspace {}",
-            opts.target.display(),
+            target.display(),
             workspace.display()
         ));
     }
@@ -435,7 +450,7 @@ pub fn build(opts: &Options) -> Result<Outcome, String> {
         None => BTreeMap::new(),
     };
 
-    let criterion_dir = opts.target.join("criterion");
+    let criterion_dir = target.join("criterion");
     let mut rows = Vec::new();
     let mut over_budget = Vec::new();
     let mut skipped = Vec::new();
@@ -570,6 +585,7 @@ pub fn build(opts: &Options) -> Result<Outcome, String> {
     });
     Ok(Outcome {
         results,
+        target,
         failures,
         over_budget,
         warnings,
@@ -609,7 +625,7 @@ pub fn run(opts: &Options) -> Result<i32, String> {
     let out = opts
         .out
         .clone()
-        .unwrap_or_else(|| opts.target.join("benchkit/results.json"));
+        .unwrap_or_else(|| outcome.target.join("benchkit/results.json"));
     let text = serde_json::to_string_pretty(&outcome.results)
         .map_err(|e| format!("serializing results: {e}"))?;
     fs::write(&out, text + "\n").map_err(|e| format!("writing {}: {e}", out.display()))?;
@@ -671,7 +687,7 @@ mod tests {
 
     fn opts(root: &Path) -> Options {
         Options {
-            target: root.join("target"),
+            target: Some(root.join("target")),
             lockfile: Some(root.join("Cargo.lock")),
             no_git: true,
             ..Options::default()
@@ -693,6 +709,43 @@ mod tests {
         let text = fs::read_to_string(&path).unwrap();
         let key = format!("{{\"workspace\":{:?},", workspace.to_str().unwrap());
         fs::write(&path, text.replacen('{', &key, 1)).unwrap();
+    }
+
+    #[test]
+    fn target_defaults_to_env_then_workspace_and_flag_wins() {
+        let ws = Path::new("/ws");
+        let mut o = Options::default();
+        assert_eq!(resolve_target(&o, ws), Path::new("/ws/target"));
+        o.target_env = Some("/shared".into());
+        assert_eq!(resolve_target(&o, ws), Path::new("/shared"));
+        o.target = Some("/flag".into());
+        assert_eq!(resolve_target(&o, ws), Path::new("/flag"));
+    }
+
+    #[test]
+    fn build_uses_env_target_when_no_flag() {
+        let root = workspace("env-target");
+        side(&root, "a", "1", false);
+        crit(&root, "a");
+        let shared = temp("env-target-shared").join("t");
+        fs::rename(root.join("target"), &shared).unwrap();
+        let mut o = opts(&root);
+        o.target = None;
+        o.target_env = Some(shared.clone());
+        let out = build(&o).unwrap();
+        assert_eq!(out.target, shared);
+        assert_eq!(out.results["scenarios"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn build_defaults_to_workspace_target_without_env() {
+        let root = workspace("no-env-target");
+        side(&root, "a", "1", false);
+        crit(&root, "a");
+        let mut o = opts(&root);
+        o.target = None;
+        let out = build(&o).unwrap();
+        assert_eq!(out.target, root.canonicalize().unwrap().join("target"));
     }
 
     #[test]
@@ -728,7 +781,7 @@ mod tests {
         let shared = temp("relocated-shared").join("target");
         fs::rename(root.join("target"), &shared).unwrap();
         let mut o = opts(&root);
-        o.target = shared;
+        o.target = Some(shared);
         let out = build(&o).unwrap();
         assert_eq!(out.results["gpui_rev"], "abc123");
         assert_eq!(out.results["scenarios"].as_array().unwrap().len(), 1);

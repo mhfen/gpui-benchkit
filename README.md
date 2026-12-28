@@ -26,7 +26,7 @@ The bench writes per-scenario side files to `target/benchkit/`; `report` merges 
 cargo install gpui_benchkit_cli
 ```
 
-This installs the `gpui-benchkit` binary. Run `report`, `compare` and `doctor` from your app's workspace root, where `target/` and `Cargo.lock` live. With a shared or relocated `CARGO_TARGET_DIR`, run from inside the workspace (or pass `--lockfile PATH`) and give `--target` the dir holding `benchkit/` and `criterion/`. Side files written for other workspaces are skipped; ones from before the `workspace` key are accepted.
+This installs the `gpui-benchkit` binary. Run `report`, `compare` and `doctor` from your app's workspace root, where `target/` and `Cargo.lock` live. With a shared or relocated `CARGO_TARGET_DIR`, run from inside the workspace (or pass `--lockfile PATH`) and `--target` defaults to `$CARGO_TARGET_DIR` (where the benches write), else `<lockfile's workspace>/target`. Side files written for other workspaces are skipped; ones from before the `workspace` key are accepted.
 
 ## Adding it to your app
 
