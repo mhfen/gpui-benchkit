@@ -259,6 +259,27 @@ pub fn bench_view<V: Render + 'static>(
     cx: &mut BenchAppContext,
     spec: &ScenarioSpec,
     build: impl FnOnce(&VirtualClock, &mut Window, &mut Context<V>) -> V,
+    frame: impl FnMut(&mut V, &Frame, &mut Window, &mut Context<V>),
+    validate: impl Fn(&V, &Validation) -> Result<(), String>,
+) {
+    bench_view_in(
+        cx,
+        spec,
+        is_test_mode(std::env::args()),
+        build,
+        frame,
+        validate,
+    );
+}
+
+/// `bench_view` with test mode passed in rather than read from the process arguments, so
+/// integration tests can exercise the checks and recording outside `cargo bench`.
+#[doc(hidden)]
+pub fn bench_view_in<V: Render + 'static>(
+    cx: &mut BenchAppContext,
+    spec: &ScenarioSpec,
+    test_mode: bool,
+    build: impl FnOnce(&VirtualClock, &mut Window, &mut Context<V>) -> V,
     mut frame: impl FnMut(&mut V, &Frame, &mut Window, &mut Context<V>),
     validate: impl Fn(&V, &Validation) -> Result<(), String>,
 ) {
@@ -343,7 +364,6 @@ pub fn bench_view<V: Render + 'static>(
     let pre = scene_stats(&mut window);
     let declared = spec.inputs.map(InputStats::new);
     check_scene(&mut window, &pre, Phase::Pre, declared.as_ref());
-    let test_mode = is_test_mode(std::env::args());
 
     exclude.reset();
     let measured = Cell::new(0u64);
