@@ -1,0 +1,17 @@
+[package]
+name = "virtual_table_example"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+gpui.workspace = true
+gpui_platform.workspace = true
+
+[dev-dependencies]
+gpui_benchkit = { path = "../../crates/gpui_benchkit", features = ["bench"] }
+
+[[bench]]
+name = "table"
+harness = false

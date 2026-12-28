@@ -33,6 +33,11 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - run: cargo fmt --check
       - run: cargo bench -p gpui_benchkit --features bench --bench demo -- --test
+      - name: Example bench runs all three scenarios
+        run: |
+          out=$(cargo bench -p virtual_table_example --bench table -- --test 2>&1)
+          echo "$out"
+          test "$(echo "$out" | grep -c '^Success$')" -eq 3
       - run: cargo test -p gpui_benchkit --features bench --benches
 
   linux:

@@ -8,6 +8,8 @@ Dev-time performance toolkit for [GPUI](https://github.com/zed-industries/gpui) 
 
 Depends on gpui from crates.io (`0.3`). Apps that pin gpui by git rev add a `[patch.crates-io]` (below). Tested versions: [COMPATIBILITY.md](COMPATIBILITY.md).
 
+Want the shape of a real app first? Copy [examples/virtual-table](examples/virtual-table): a virtualized, live-updating table benched end to end.
+
 ## Quickstart (demo bench)
 
 ```sh

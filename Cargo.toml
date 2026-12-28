@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/gpui_benchkit", "crates/gpui_benchkit_cli"]
+members = ["crates/gpui_benchkit", "crates/gpui_benchkit_cli", "examples/virtual-table"]
 
 [workspace.package]
 version = "0.2.0"
