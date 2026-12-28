@@ -55,9 +55,26 @@ jobs:
           key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: ${{ runner.os }}-cargo-
       - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libfontconfig1-dev libasound2-dev libvulkan-dev
+      - name: Install software Vulkan and fonts
+        run: sudo apt-get install -y mesa-vulkan-drivers fonts-dejavu-core
       - run: cargo build --workspace
       - run: cargo build -p gpui_benchkit --features bench --benches
       - run: cargo test --workspace
+      - name: Vulkan device is lavapipe
+        run: |
+          sudo apt-get install -y vulkan-tools
+          vulkaninfo --summary
+      - name: Demo bench runs all scenarios
+        run: |
+          out=$(cargo bench -p gpui_benchkit --features bench --bench demo -- --test 2>&1)
+          echo "$out"
+          test "$(echo "$out" | grep -c '^Success$')" -ge 1
+      - name: Example bench runs all three scenarios
+        run: |
+          out=$(cargo bench -p virtual_table_example --bench table -- --test 2>&1)
+          echo "$out"
+          test "$(echo "$out" | grep -c '^Success$')" -eq 3
+      - run: cargo test -p gpui_benchkit --features bench --test input_response
 
   msrv:
     if: github.event_name != 'schedule'
