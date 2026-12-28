@@ -2,6 +2,7 @@
 name = "gpui_benchkit"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 description = "Validated headless benchmarks for GPUI apps: virtual clock, scenario checks, cadence proof."
 repository.workspace = true

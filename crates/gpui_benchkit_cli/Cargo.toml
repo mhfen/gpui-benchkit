@@ -2,6 +2,7 @@
 name = "gpui_benchkit_cli"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 description = "CLI for gpui-benchkit: merge bench results, compare for regressions, diagnose setup traps."
 repository.workspace = true

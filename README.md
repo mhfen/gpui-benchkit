@@ -6,7 +6,7 @@ Dev-time performance toolkit for [GPUI](https://github.com/zed-industries/gpui) 
 - `gpui-benchkit` (CLI): `report`, `compare`, `doctor`.
 - `skills/gpui-benchkit/SKILL.md`: Claude Code skill for the workflow below.
 
-Depends on gpui from crates.io (`0.3`). Apps that pin gpui by git rev add a `[patch.crates-io]` (below). Tested versions: [COMPATIBILITY.md](COMPATIBILITY.md).
+Depends on gpui from crates.io (`0.3`). Apps that pin gpui by git rev add a `[patch.crates-io]` (below). Requires Rust 1.89+. Tested versions: [COMPATIBILITY.md](COMPATIBILITY.md).
 
 ## Quickstart (demo bench)
 
