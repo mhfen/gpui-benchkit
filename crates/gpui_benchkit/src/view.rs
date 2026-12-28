@@ -98,8 +98,16 @@ fn fail(spec: &ScenarioSpec, check: &'static str, detail: String) -> ! {
     panic!("{}", fail_in(None, spec, check, detail));
 }
 
+/// Mirrors criterion: only `cargo bench` passes `--bench`, so its absence (`cargo test --benches`) or
+/// an explicit `--test` means test mode.
+fn is_test_mode(args: impl IntoIterator<Item = String>) -> bool {
+    let args: Vec<String> = args.into_iter().collect();
+    args.iter().any(|a| a == "--test") || !args.iter().any(|a| a == "--bench")
+}
+
 /// Builds the view, warms it up, validates the scene, measures, validates again, then records.
-/// Under criterion `--test` only the pre-validation runs and nothing is recorded.
+/// In test mode (see `is_test_mode`) only the pre-validation runs and nothing is recorded; a failed
+/// pre-validation still marks the side file failed so `report` refuses the broken scenario.
 pub fn bench_view<V: Render + 'static>(
     cx: &mut BenchAppContext,
     spec: &ScenarioSpec,
@@ -142,7 +150,7 @@ pub fn bench_view<V: Render + 'static>(
     if let Err(detail) = window.update(|_, cx| validate(view.read(cx), &pre)) {
         fail(spec, "validate_pre", detail);
     }
-    let test_mode = std::env::args().any(|a| a == "--test");
+    let test_mode = is_test_mode(std::env::args());
 
     exclude.reset();
     let measured = Cell::new(0u64);
@@ -244,6 +252,19 @@ mod tests {
             text.contains("\"failed\":{\"check\":\"validate_post\""),
             "{text}"
         );
+    }
+
+    #[test]
+    fn test_mode_follows_criterion() {
+        let mode = |args: &[&str]| is_test_mode(args.iter().map(|a| a.to_string()));
+        assert!(
+            mode(&["demo-abc"]),
+            "cargo test --benches passes no --bench"
+        );
+        assert!(mode(&["demo-abc", "--bench", "--test"]));
+        assert!(mode(&["demo-abc", "--test"]));
+        assert!(!mode(&["demo-abc", "--bench"]));
+        assert!(!mode(&["demo-abc", "--bench", "Demo/"]));
     }
 
     #[test]

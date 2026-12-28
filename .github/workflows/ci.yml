@@ -21,6 +21,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - run: cargo fmt --check
       - run: cargo bench -p gpui_benchkit --features bench --bench demo -- --test
+      - run: cargo test -p gpui_benchkit --features bench --benches
 
   linux:
     if: github.event_name != 'schedule'
