@@ -18,7 +18,8 @@ fn locate(dir: &Path, group: &str, scenario: &str) -> Result<PathBuf, String> {
     let group_dir = dir.join(group);
     let entries = fs::read_dir(&group_dir).map_err(|e| {
         format!(
-            "cannot read criterion group dir {}: {e}",
+            "cannot read criterion group dir {}: {e}. ScenarioSpec group must equal \
+             `#[gpui::bench(group = ..)]`",
             group_dir.display()
         )
     })?;
@@ -34,7 +35,8 @@ fn locate(dir: &Path, group: &str, scenario: &str) -> Result<PathBuf, String> {
     match found.len() {
         1 => Ok(found.remove(0)),
         0 => Err(format!(
-            "no criterion data for {group}/{scenario}: expected {}/<input>/{scenario}/new",
+            "no criterion data for {group}/{scenario}: expected {}/<input>/{scenario}/new. \
+             ScenarioSpec group must equal `#[gpui::bench(group = ..)]` and its name the input's `Display`",
             group_dir.display()
         )),
         _ => Err(format!(
@@ -167,5 +169,6 @@ pub(crate) mod tests {
         assert!(err.contains("ambiguous") && err.contains("/a/s/new") && err.contains("/b/s/new"));
         let err = read(&root, "Demo", "nope").unwrap_err();
         assert!(err.contains("no criterion data"), "{err}");
+        assert!(err.contains("`Display`"), "{err}");
     }
 }

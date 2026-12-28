@@ -36,10 +36,13 @@ harness = false
 `font-kit` is required: without it text renders blank while tests still pass.
 
 ```rust
+use gpui::BenchAppContext;
+use gpui_benchkit::view::{bench_view, ScenarioSpec};
+
 #[gpui::bench(inputs = vec![2_000usize, 10_000], input_name = "n", group = "App", fps = 250)]
 fn grid(n: &usize, cx: &mut BenchAppContext) {
     let n = *n;
-    let spec = ScenarioSpec::new("App", format!("grid-{n}"));
+    let spec = ScenarioSpec::new("App", n.to_string());
     bench_view(
         cx,
         &spec,
@@ -62,6 +65,8 @@ gpui::bench_group! {
 }
 gpui::bench_main!(benches);
 ```
+
+Naming contract: the spec's group must equal `#[gpui::bench(group = ..)]` and its name the input's `Display` (here `n.to_string()`), because `report` finds criterion's `App/n/2000` data by `group/<input_name>/name`. A mismatch fails `report` with "no criterion data". Seeded inputs (`input/seed-N`) add a path level and are unsupported. Names containing `/`, `..`, `?"*<>:|^` or over 64 bytes panic in `ScenarioSpec::new`.
 
 `validate` runs before and after measurement; `Err` panics with scenario and check name. Use `frame.exclude.time(|| ...)` to subtract setup work from CPU time (reported as `cpu_excl_*`). See `crates/gpui_benchkit/benches/demo.rs` for a complete example.
 

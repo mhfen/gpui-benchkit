@@ -7,7 +7,7 @@ use gpui::{px, size, BenchAppContext, Context, Render, Window};
 use crate::check::CheckError;
 use crate::clock::VirtualClock;
 use crate::exclude::Excluded;
-use crate::record::{mark_failed, mark_failed_in, record, ScenarioRecord};
+use crate::record::{check_component, mark_failed, mark_failed_in, record, ScenarioRecord};
 
 #[derive(Debug, Clone)]
 pub struct ScenarioSpec {
@@ -19,10 +19,17 @@ pub struct ScenarioSpec {
 }
 
 impl ScenarioSpec {
+    /// `group` must equal the `group` of the `#[gpui::bench]` attribute and `name` the `Display` of the
+    /// input, or `report` cannot find criterion's data. Panics on names criterion rewrites (`/`, `..`,
+    /// `?"*<>:|^`, over 64 bytes). Seeded inputs (`input/seed-N`) are unsupported.
     pub fn new(group: &'static str, name: impl Into<String>) -> Self {
+        let name = name.into();
+        if let Err(e) = check_component("group", group).and(check_component("scenario", &name)) {
+            panic!("ScenarioSpec::new: {e}");
+        }
         Self {
             group,
-            name: name.into(),
+            name,
             frame_hz: 60,
             window: (1280., 720.),
             warmup_frames: 300,
@@ -265,6 +272,12 @@ mod tests {
         assert!(mode(&["demo-abc", "--test"]));
         assert!(!mode(&["demo-abc", "--bench"]));
         assert!(!mode(&["demo-abc", "--bench", "Demo/"]));
+    }
+
+    #[test]
+    #[should_panic(expected = "contains `/`")]
+    fn spec_rejects_path_separators() {
+        let _ = ScenarioSpec::new("G", "a/b");
     }
 
     #[test]
