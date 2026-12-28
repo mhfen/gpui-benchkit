@@ -61,6 +61,23 @@ pub fn target_dir() -> io::Result<PathBuf> {
 /// Side-file schema; `report` refuses any other.
 pub const SIDE_SCHEMA: i128 = 2;
 
+/// `BENCH_MEASUREMENT` unit that gpui's primary metric is analyzed in; only wall time is reportable.
+pub fn measurement() -> String {
+    measurement_from(std::env::var_os("BENCH_MEASUREMENT"))
+}
+
+fn measurement_from(value: Option<std::ffi::OsString>) -> String {
+    value.map_or_else(
+        || "wall-time".to_string(),
+        |v| v.to_string_lossy().into_owned(),
+    )
+}
+
+/// Printed to stderr after each record so `report` can bind a gpui report block to this run.
+pub fn run_marker(group: &str, scenario: &str) -> String {
+    format!("gpui-benchkit: run {} {group}/{scenario}", run_id())
+}
+
 const MAX_COMPONENT_BYTES: usize = 64;
 const UNSAFE_CHARS: &str = "/\\?\"*<>:|^";
 
@@ -213,6 +230,7 @@ fn to_json(rec: &ScenarioRecord, failed: Option<&(String, String)>) -> Json {
     let mut fields = vec![
         ("schema".into(), Json::Int(SIDE_SCHEMA)),
         ("run_id".into(), Json::Str(run_id().to_string())),
+        ("measurement".into(), Json::Str(measurement())),
         ("group".into(), Json::Str(rec.group.clone())),
         ("scenario".into(), Json::Str(rec.scenario.clone())),
         ("frames".into(), Json::Int(rec.frames.into())),
@@ -369,6 +387,26 @@ mod tests {
                 "\"cadence\":{\"expected\":1,\"tolerance\":0.25,\"min_pushes\":4,\"pushes\":8,\"span\":8,\"ratio\":1,\"ok\":true}"
             ),
             "{text}"
+        );
+    }
+
+    #[test]
+    fn measurement_defaults_to_wall_time_and_is_written() {
+        assert_eq!(measurement_from(None), "wall-time");
+        assert_eq!(measurement_from(Some("cycles".into())), "cycles");
+        let dir = temp("measurement");
+        let text = fs::read_to_string(record_in(&dir, rec("g", "meas", 1)).unwrap()).unwrap();
+        assert!(
+            text.contains(&format!("\"measurement\":\"{}\"", measurement())),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn run_marker_names_run_and_key() {
+        assert_eq!(
+            run_marker("Demo", "plain-2000"),
+            format!("gpui-benchkit: run {} Demo/plain-2000", run_id())
         );
     }
 

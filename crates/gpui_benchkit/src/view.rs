@@ -7,7 +7,9 @@ use gpui::{px, size, App, BenchAppContext, Context, Render, Window};
 use crate::check::{Cadence, CheckError};
 use crate::clock::VirtualClock;
 use crate::exclude::Excluded;
-use crate::record::{check_component, mark_failed, mark_failed_in, record, ScenarioRecord};
+use crate::record::{
+    check_component, mark_failed, mark_failed_in, record, run_marker, ScenarioRecord,
+};
 
 #[derive(Debug, Clone)]
 pub struct ScenarioSpec {
@@ -269,6 +271,7 @@ pub fn bench_view<V: Render + 'static>(
     if let Err(e) = record(rec) {
         panic!("{}/{}: cannot write side file: {e}", spec.group, spec.name);
     }
+    eprintln!("{}", run_marker(spec.group, &spec.name));
 }
 
 fn cadence_detail(c: &Cadence) -> String {
