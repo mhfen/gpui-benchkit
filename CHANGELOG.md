@@ -4,9 +4,13 @@ All notable changes are documented here. Format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Changed
+
+- Breaking: `SceneStats` is now `#[non_exhaustive]` and gains public fields `batches` and `batches_by_kind`, so it can no longer be built with a struct literal outside the crate; later fields will not break callers.
+
 ### Added
 
-- `check::batches_at_most(stats, max)`: fails a scene that needs more draw batches than `max`. `SceneStats` gains `batches` and `batches_by_kind` (new public fields).
+- `check::batches_at_most(stats, max)`: fails a scene that needs more draw batches than `max`. `SceneStats` gains `batches` and `batches_by_kind`.
 - Side files and `report` rows carry `batches`; `compare` gates it, and a scenario with `batches` in only one results file is an error.
 
 ## [0.2.0] - 2026-12-28

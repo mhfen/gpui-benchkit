@@ -161,6 +161,7 @@ pub struct Validation<'a> {
 
 /// Primitive counts of a rendered scene.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SceneStats {
     /// Count per primitive kind.
     pub primitives: BTreeMap<&'static str, u64>,
