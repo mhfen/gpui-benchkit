@@ -1,9 +1,13 @@
 use std::fmt;
 
+/// A failed scenario check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckError {
+    /// Scenario the check ran in.
     pub scenario: String,
+    /// Name of the failed check.
     pub check: &'static str,
+    /// Human-readable failure detail.
     pub detail: String,
 }
 
@@ -19,12 +23,14 @@ impl fmt::Display for CheckError {
 
 impl std::error::Error for CheckError {}
 
+/// Whether `actual` reaches `percent` percent of `target`.
 pub fn at_least(actual: u64, target: u64, percent: u32) -> bool {
     u128::from(actual) * 100 >= u128::from(target) * u128::from(percent)
 }
 
 /// Runtime hint for gpui#1205: an entity that splits into many quads costs far more than it looks.
 #[cfg(feature = "bench")]
+#[cfg_attr(docsrs, doc(cfg(feature = "bench")))]
 pub fn quads_per_entity(
     stats: &crate::view::SceneStats,
     entities: u64,
@@ -56,6 +62,7 @@ pub struct Cadence {
 }
 
 impl Cadence {
+    /// Expects `expected_per_frame` pushes per frame within a relative `tolerance`.
     pub fn new(expected_per_frame: f32, tolerance: f32) -> Self {
         Self {
             expected_per_frame,
@@ -80,10 +87,12 @@ impl Cadence {
         }
     }
 
+    /// Declared pushes per frame.
     pub fn expected_per_frame(&self) -> f32 {
         self.expected_per_frame
     }
 
+    /// Declared relative tolerance.
     pub fn tolerance(&self) -> f32 {
         self.tolerance
     }
@@ -104,6 +113,7 @@ impl Cadence {
         self.span
     }
 
+    /// Observed pushes per frame; `None` before any interval.
     pub fn ratio(&self) -> Option<f64> {
         if self.pushes == 0 || self.span == 0 {
             return None;

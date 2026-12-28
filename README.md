@@ -2,7 +2,7 @@
 
 Dev-time performance toolkit for [GPUI](https://github.com/zed-industries/gpui) apps. It wraps gpui's headless bench harness so every number comes with proof its scenario actually ran: a scenario that fails validation panics and writes no numbers.
 
-- `gpui_benchkit` (library): `bench_view`, `VirtualClock`, `Excluded`, `check::*`.
+- `gpui_benchkit` (library, [docs.rs](https://docs.rs/gpui_benchkit)): `bench_view`, `VirtualClock`, `Excluded`, `check::*`.
 - `gpui-benchkit` (CLI): `report`, `compare`, `doctor`.
 - `skills/gpui-benchkit/SKILL.md`: Claude Code skill for the workflow below.
 

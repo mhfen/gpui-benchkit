@@ -20,3 +20,7 @@ gpui_platform.workspace = true
 name = "demo"
 harness = false
 required-features = ["bench"]
+
+[package.metadata.docs.rs]
+features = ["bench"]
+rustdoc-args = ["--cfg", "docsrs"]

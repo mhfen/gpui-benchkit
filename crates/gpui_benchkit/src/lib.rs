@@ -1,9 +1,21 @@
+//! Validated headless benchmarks for GPUI apps: virtual clock, scenario checks, cadence proof.
+//!
+//! Enable the `bench` feature for the `view` module (`bench_view`, `ScenarioSpec`, `Frame`).
+#![cfg_attr(docsrs, feature(doc_cfg))]
+#![warn(missing_docs)]
+
+/// Scenario check failures and cadence tracking.
 pub mod check;
+/// Deterministic virtual clock.
 pub mod clock;
+/// Exclusion of setup work from measurements.
 pub mod exclude;
 pub(crate) mod json;
+/// Per-scenario side files consumed by the report CLI.
 pub mod record;
+/// Headless view benchmarks with scene validation.
 #[cfg(feature = "bench")]
+#[cfg_attr(docsrs, doc(cfg(feature = "bench")))]
 pub mod view;
 
 pub use clock::VirtualClock;

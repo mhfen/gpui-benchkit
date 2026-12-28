@@ -10,12 +10,18 @@ use crate::record::{
     check_component, mark_failed, mark_failed_in, record, run_marker, ScenarioRecord,
 };
 
+/// Configuration for one view scenario.
 #[derive(Debug, Clone)]
 pub struct ScenarioSpec {
+    /// Must equal the `group` of the `#[gpui::bench]` attribute.
     pub group: &'static str,
+    /// Scenario name; must equal the `Display` of the bench input.
     pub name: String,
+    /// Frame rate of the virtual clock.
     pub frame_hz: u32,
+    /// Window size in pixels.
     pub window: (f32, f32),
+    /// Frames rendered before measurement starts.
     pub warmup_frames: u32,
     cadence: Option<(f32, f32)>,
 }
@@ -48,9 +54,13 @@ impl ScenarioSpec {
     }
 }
 
+/// Per-frame handle passed to the scenario's frame callback.
 pub struct Frame<'a> {
+    /// The scenario's virtual clock.
     pub clock: &'a VirtualClock,
+    /// Accumulator for work excluded from measurement.
     pub exclude: &'a Excluded,
+    /// Index of the current frame.
     pub index: u64,
     cadence: Option<&'a RefCell<Cadence>>,
 }
@@ -64,25 +74,35 @@ impl Frame<'_> {
     }
 }
 
+/// When a scene is validated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
+    /// Before measurement.
     Pre,
+    /// After measurement.
     Post,
 }
 
 /// What `validate` sees: the scene, when it was taken, and the live app.
 pub struct Validation<'a> {
+    /// Primitive counts of the scene.
     pub stats: &'a SceneStats,
+    /// Whether the scene was taken before or after measurement.
     pub phase: Phase,
+    /// The window being rendered.
     pub window: &'a Window,
+    /// The live app context.
     pub cx: &'a App,
     /// The cadence observed so far in this invocation; `None` when none was declared.
     pub cadence: Option<&'a Cadence>,
 }
 
+/// Primitive counts of a rendered scene.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SceneStats {
+    /// Count per primitive kind.
     pub primitives: BTreeMap<&'static str, u64>,
+    /// Sum of all primitive counts.
     pub total: u64,
 }
 

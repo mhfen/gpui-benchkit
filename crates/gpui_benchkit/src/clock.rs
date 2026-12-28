@@ -15,6 +15,7 @@ struct ClockState {
 }
 
 impl VirtualClock {
+    /// Clock ticking at `frame_hz` frames per second. Panics if `frame_hz` is zero.
     pub fn new(frame_hz: u32) -> Self {
         assert!(frame_hz > 0, "frame_hz must be non-zero");
         let hz = u64::from(frame_hz);
@@ -28,19 +29,23 @@ impl VirtualClock {
         }
     }
 
+    /// Current virtual time.
     pub fn now(&self) -> Instant {
         let frames = u32::try_from(self.state.frames.get()).expect("frame count exceeds u32");
         self.state.base + self.state.frame * frames
     }
 
+    /// Moves time forward one frame.
     pub fn advance(&self) {
         self.state.frames.set(self.state.frames.get() + 1);
     }
 
+    /// Duration of one frame.
     pub fn frame(&self) -> Duration {
         self.state.frame
     }
 
+    /// Frames advanced so far.
     pub fn frames(&self) -> u64 {
         self.state.frames.get()
     }

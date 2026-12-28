@@ -8,15 +8,24 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::check::Cadence;
 use crate::json::Json;
 
+/// Measurements for one scenario, merged across invocations.
 #[derive(Debug, Clone)]
 pub struct ScenarioRecord {
+    /// Criterion group name.
     pub group: String,
+    /// Scenario name.
     pub scenario: String,
+    /// Measured frames.
     pub frames: u64,
+    /// Wall time excluded from measurement, in nanoseconds.
     pub excluded_ns: u128,
+    /// Scene primitive counts by kind.
     pub primitives: BTreeMap<&'static str, u64>,
+    /// Cadence observed, if one was declared.
     pub cadence: Option<Cadence>,
+    /// Names of the checks that ran.
     pub checks: Vec<&'static str>,
+    /// Number of invocations merged into this record.
     pub invocations: u32,
 }
 
@@ -110,6 +119,7 @@ fn check_key(group: &str, scenario: &str) -> io::Result<()> {
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))
 }
 
+/// Merges `rec` into the process-wide record and writes its side file under the cargo target directory.
 pub fn record(rec: ScenarioRecord) -> io::Result<PathBuf> {
     record_in(&target_dir()?, rec)
 }
@@ -129,6 +139,7 @@ fn blank(rec: &ScenarioRecord) -> ScenarioRecord {
     }
 }
 
+/// Like [`record`], writing under `target` instead.
 pub fn record_in(target: &Path, rec: ScenarioRecord) -> io::Result<PathBuf> {
     check_key(&rec.group, &rec.scenario)?;
     // The lock is held through the write so snapshots reach disk in merge order.
@@ -140,6 +151,7 @@ pub fn record_in(target: &Path, rec: ScenarioRecord) -> io::Result<PathBuf> {
     write_side(target, entry, failed.get(&key))
 }
 
+/// Marks a scenario as failed in its side file under the cargo target directory.
 pub fn mark_failed(group: &str, scenario: &str, check: &str, detail: &str) -> io::Result<PathBuf> {
     mark_failed_in(&target_dir()?, group, scenario, check, detail)
 }

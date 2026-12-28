@@ -9,10 +9,12 @@ pub struct Excluded {
 }
 
 impl Excluded {
+    /// Creates an accumulator with zero excluded time.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Runs `f` and adds its wall time to the total.
     pub fn time<R>(&self, f: impl FnOnce() -> R) -> R {
         let start = Instant::now();
         let out = f();
@@ -20,10 +22,12 @@ impl Excluded {
         out
     }
 
+    /// Wall time excluded so far.
     pub fn total(&self) -> Duration {
         self.total.get()
     }
 
+    /// Clears the accumulated time.
     pub fn reset(&self) {
         self.total.set(Duration::ZERO);
     }
