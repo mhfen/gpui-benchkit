@@ -276,7 +276,7 @@ pub fn bench_view<V: Render + 'static>(
 
     exclude.reset();
     let measured = Cell::new(0u64);
-    cx.bench_renderer(view.clone(), |v, window, cx| {
+    window.bench_window(|w| {
         clock.advance();
         measured.set(measured.get() + 1);
         let f = Frame {
@@ -285,8 +285,12 @@ pub fn bench_view<V: Render + 'static>(
             index: clock.frames(),
             cadence: cadence.as_ref(),
         };
-        frame(v, &f, window, cx);
-        cx.notify();
+        w.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                frame(v, &f, window, cx);
+                cx.notify();
+            });
+        });
     });
 
     // Criterion requires the measurement to run even in test mode.
