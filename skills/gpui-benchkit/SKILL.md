@@ -9,8 +9,8 @@ Never quote a perf number without the results file it came from. A number with n
 
 ## Workflow
 
-1. `gpui-benchkit doctor` (or `cargo run -p gpui_benchkit_cli -- doctor`). Fix errors first; a missing gpui_platform `font-kit` renders blank text while tests still pass.
-2. Write a scenario with `gpui_benchkit::view::bench_view(cx, &spec, build, frame, validate)`. `validate` must assert the scene is what you think you are measuring (primitive counts, entity counts). It runs before and after measurement; failure panics and writes no numbers. See `crates/gpui_benchkit/benches/demo.rs`.
+1. `gpui-benchkit doctor` (install with `cargo install --path crates/gpui_benchkit_cli` or `--git`). Fix errors first; a missing gpui_platform `font-kit` renders blank text while tests still pass.
+2. Write a scenario with `gpui_benchkit::view::bench_view(cx, &spec, build, frame, validate)`. `validate` takes a `Validation` (`stats`, `phase`, `window`, `cx`, `cadence`) and must assert the scene is what you think you are measuring (primitive counts, entity counts). It runs before and after measurement; failure panics and writes no numbers. Declare update cadence with `ScenarioSpec::cadence` and feed `frame.tick(..)`; `ScenarioSpec` group and name must match the `#[gpui::bench]` group and input `Display`. See `crates/gpui_benchkit/benches/demo.rs`.
 3. Run and keep the log: `mkdir -p target && cargo bench -p <crate> --features bench --bench <name> 2>&1 | tee target/bench.log`. The log is needed for GPU time and allocations.
 4. `gpui-benchkit report --log target/bench.log`. Writes `target/benchkit/results.json`. It refuses failed, mixed or stale scenarios; do not work around that with `--allow-mixed` unless you know why.
 5. Compare against a saved baseline: `gpui-benchkit compare BASE.json NEW.json`. Exit 0 no regression, 1 regression, 2 refused. Use `--gpu` to gate GPU time too.

@@ -30,6 +30,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libfontconfig1-dev libasound2-dev libvulkan-dev
       - run: cargo build --workspace
+      - run: cargo build -p gpui_benchkit --features bench --benches
       - run: cargo test --workspace
 
   nightly-upstream:
