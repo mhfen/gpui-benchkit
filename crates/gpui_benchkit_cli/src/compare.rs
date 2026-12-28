@@ -387,32 +387,47 @@ fn markdown_refusal(error: &str) -> String {
     format!("### ⚠️ compare refused\n\n{fence}\n{error}\n{fence}\n")
 }
 
-/// Returns the process exit code: 0 clean, 1 regression.
-pub fn run(opts: &Options) -> Result<i32, String> {
+/// Markdown for an error raised before any rows exist; usage text is dropped.
+pub fn markdown_error(error: &str) -> String {
+    markdown_refusal(error.split("\nusage:").next().unwrap_or(error))
+}
+
+/// Stdout text and the process exit code: 0 clean, 1 regression.
+fn execute(opts: &Options) -> (String, Result<i32, String>) {
+    let refuse = |e: String| {
+        let out = if opts.markdown {
+            markdown_refusal(&e)
+        } else {
+            String::new()
+        };
+        (out, Err(e))
+    };
     if !opts.threshold_pct.is_finite() || opts.threshold_pct < 0.0 {
-        return Err(format!("invalid --threshold {}", opts.threshold_pct));
+        return refuse(format!("invalid --threshold {}", opts.threshold_pct));
     }
     if !opts.noise_floor_ms.is_finite() || opts.noise_floor_ms < 0.0 {
-        return Err(format!("invalid --noise-floor-ms {}", opts.noise_floor_ms));
+        return refuse(format!("invalid --noise-floor-ms {}", opts.noise_floor_ms));
     }
     let evaluated = load(&opts.base)
         .and_then(|base| Ok((base, load(&opts.new)?)))
         .and_then(|(base, new)| evaluate(&base, &new, opts));
     let rows = match evaluated {
         Ok(rows) => rows,
-        Err(e) => {
-            if opts.markdown {
-                print!("{}", markdown_refusal(&e));
-            }
-            return Err(e);
-        }
+        Err(e) => return refuse(e),
     };
-    if opts.markdown {
-        print!("{}", markdown(&rows, opts));
+    let out = if opts.markdown {
+        markdown(&rows, opts)
     } else {
-        print!("{}", table(&rows));
-    }
-    Ok(i32::from(rows.iter().any(|r| r.regressed)))
+        table(&rows)
+    };
+    (out, Ok(i32::from(rows.iter().any(|r| r.regressed))))
+}
+
+/// Returns the process exit code: 0 clean, 1 regression.
+pub fn run(opts: &Options) -> Result<i32, String> {
+    let (out, code) = execute(opts);
+    print!("{out}");
+    code
 }
 
 #[cfg(test)]
@@ -798,5 +813,58 @@ mod tests {
         other["machine"]["model"] = json!("M3");
         let err = exec(&simple(10.0), &other, tweak).unwrap_err();
         assert!(err.contains("machine"), "{err}");
+    }
+
+    #[test]
+    fn markdown_refuses_invalid_numeric_options_with_exit_2_text() {
+        let dir = temp("invalid");
+        fs::write(dir.join("b.json"), simple(10.0).to_string()).unwrap();
+        let opts = Options {
+            threshold_pct: -1.0,
+            markdown: true,
+            ..Options::new(dir.join("b.json"), dir.join("b.json"))
+        };
+        let (out, code) = execute(&opts);
+        assert_eq!(
+            out,
+            "### ⚠️ compare refused\n\n```\ninvalid --threshold -1\n```\n"
+        );
+        assert_eq!(code, Err("invalid --threshold -1".into()));
+        let opts = Options {
+            threshold_pct: 5.0,
+            noise_floor_ms: -0.5,
+            ..opts
+        };
+        assert!(execute(&opts).0.contains("invalid --noise-floor-ms -0.5"));
+        let plain = Options {
+            markdown: false,
+            ..opts
+        };
+        assert_eq!(execute(&plain).0, "");
+    }
+
+    #[test]
+    fn markdown_error_drops_usage_text() {
+        let text = markdown_error("unknown argument `--x`\nusage: gpui-benchkit report");
+        assert_eq!(
+            text,
+            "### ⚠️ compare refused\n\n```\nunknown argument `--x`\n```\n"
+        );
+    }
+
+    #[test]
+    fn markdown_renders_bytes_per_frame() {
+        let with_bytes = |bytes: f64| {
+            let mut d = simple(10.0);
+            d["scenarios"][0]["bytes_per_frame"] = sourced(bytes);
+            d
+        };
+        let rows = evaluate(&with_bytes(1000.0), &with_bytes(1200.0), &md_opts()).unwrap();
+        let text = markdown(&rows, &md_opts());
+        assert!(text.starts_with("### ❌ 1 regression\n"), "{text}");
+        assert!(
+            text.contains("| Demo/a | `bytes_per_frame` | 1000.0000 | 1200.0000 | +20.0% | ❌ **regression** |"),
+            "{text}"
+        );
     }
 }

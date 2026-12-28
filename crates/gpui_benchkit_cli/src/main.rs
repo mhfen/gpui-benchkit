@@ -134,10 +134,20 @@ fn dispatch(mut args: impl Iterator<Item = String>) -> Result<i32, String> {
             Some(o) => report::run(&o),
             None => help(),
         },
-        Some("compare") => match parse_compare_args(args)? {
-            Some(o) => compare::run(&o),
-            None => help(),
-        },
+        Some("compare") => {
+            let args: Vec<String> = args.collect();
+            let markdown = args.iter().any(|a| a == "--markdown");
+            match parse_compare_args(args.into_iter()) {
+                Ok(Some(o)) => compare::run(&o),
+                Ok(None) => help(),
+                Err(e) => {
+                    if markdown {
+                        print!("{}", compare::markdown_error(&e));
+                    }
+                    Err(e)
+                }
+            }
+        }
         Some("doctor") => match parse_doctor_args(args)? {
             Some(o) => doctor::run(&o),
             None => help(),

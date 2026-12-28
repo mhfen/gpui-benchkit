@@ -68,13 +68,15 @@ runs:
         THRESHOLD: ${{ inputs.threshold }}
         NOISE_FLOOR_MS: ${{ inputs.noise-floor-ms }}
       run: |
+        # The runner passes -e: record compare's status instead of dying on it, so the
+        # summary, output and comment step always run.
         set -uo pipefail
         args=()
-        [ -n "$THRESHOLD" ] && args+=(--threshold "$THRESHOLD")
-        [ -n "$NOISE_FLOOR_MS" ] && args+=(--noise-floor-ms "$NOISE_FLOOR_MS")
+        if [ -n "$THRESHOLD" ]; then args+=(--threshold "$THRESHOLD"); fi
+        if [ -n "$NOISE_FLOOR_MS" ]; then args+=(--noise-floor-ms "$NOISE_FLOOR_MS"); fi
         report="$RUNNER_TEMP/gpui-benchkit.md"
-        gpui-benchkit compare "$BASE" "$NEW" ${args[@]+"${args[@]}"} --markdown > "$report"
-        code=$?
+        code=0
+        gpui-benchkit compare "$BASE" "$NEW" ${args[@]+"${args[@]}"} --markdown > "$report" || code=$?
         if [ ! -s "$report" ]; then
           echo "### ⚠️ compare failed (exit $code); see the job log" > "$report"
         fi
@@ -100,23 +102,28 @@ runs:
         fi
         body="$RUNNER_TEMP/gpui-benchkit-comment.md"
         { echo "$marker"; cat "$REPORT"; } > "$body"
-        id=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
-          --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id" | head -n 1) || {
+        # awk reads every page, so gh is never cut off by a closed pipe.
+        ids=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
+          --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id" | awk 'NR==1') || {
           echo "::warning::Could not list pull request comments (needs pull-requests: write); result is in the job summary."
           exit 0
         }
-        if [ -n "$id" ]; then
-          gh api --method PATCH "repos/$REPO/issues/comments/$id" -F "body=@$body" > /dev/null
+        if [ -n "$ids" ]; then
+          gh api --method PATCH "repos/$REPO/issues/comments/$ids" -F "body=@$body" > /dev/null || post_failed=1
         else
-          gh api --method POST "repos/$REPO/issues/$PR/comments" -F "body=@$body" > /dev/null
-        fi || echo "::warning::Could not post the comment (needs pull-requests: write); result is in the job summary."
+          gh api --method POST "repos/$REPO/issues/$PR/comments" -F "body=@$body" > /dev/null || post_failed=1
+        fi
+        if [ "${post_failed:-0}" = 1 ]; then
+          echo "::warning::Could not post the comment (needs pull-requests: write); result is in the job summary."
+        fi
 
     - name: Fail on regression
       shell: bash
       env:
         EXIT_CODE: ${{ steps.compare.outputs.exit-code }}
       run: |
-        if [ "$EXIT_CODE" != "0" ]; then
-          echo "::error::gpui-benchkit compare exited $EXIT_CODE"
-          exit "$EXIT_CODE"
+        code="${EXIT_CODE:-2}"
+        if [ "$code" != "0" ]; then
+          echo "::error::gpui-benchkit compare exited $code"
+          exit "$code"
         fi
