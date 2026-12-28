@@ -32,7 +32,7 @@ This installs the `gpui-benchkit` binary. Run `report`, `compare` and `doctor` f
 
 ```toml
 [dev-dependencies]
-gpui_benchkit = { version = "0.1", features = ["bench"] }
+gpui_benchkit = { version = "0.2", features = ["bench"] }
 gpui = { version = "0.3", features = ["bench-support"] }
 gpui_platform = { version = "0.3", features = ["font-kit"] }
 
