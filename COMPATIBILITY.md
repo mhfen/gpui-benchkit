@@ -2,7 +2,7 @@
 
 Releases depend on gpui from crates.io; `master` tracks gpui `main`, and a nightly CI job tests it via `[patch.crates-io]`. Rows are added when a version is verified.
 
-Minimum supported Rust version: **1.95**, tested on Linux in CI. gpui 0.3 declares no `rust-version`; the floor comes from `oo7` in its Linux dependency tree. MSRV bumps are minor-version changes.
+Minimum supported Rust version: **1.100**, tested on Linux in CI. gpui 0.3 declares no `rust-version`; its macros use `str::trim_prefix`, stable in 1.100. MSRV bumps are minor-version changes.
 
 | gpui | date | status |
 | --- | --- | --- |

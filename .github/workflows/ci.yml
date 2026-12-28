@@ -59,7 +59,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       # Overrides rust-toolchain.toml; keep in sync with `rust-version` in Cargo.toml.
-      RUSTUP_TOOLCHAIN: "1.95"
+      RUSTUP_TOOLCHAIN: "1.100"
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
