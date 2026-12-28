@@ -265,7 +265,8 @@ pub fn analyze(
 fn run_cargo_raw(args: &[&str], manifest: Option<&PathBuf>) -> Result<String, (String, String)> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let mut cmd = Command::new(&cargo);
-    cmd.args(args);
+    // Parsed output must be plain text even when the caller forces color (common in CI).
+    cmd.env("CARGO_TERM_COLOR", "never").args(args);
     if let Some(m) = manifest {
         cmd.arg("--manifest-path").arg(m);
     }
