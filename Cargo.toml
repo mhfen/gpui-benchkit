@@ -6,8 +6,10 @@ members = ["crates/gpui_benchkit", "crates/gpui_benchkit_cli"]
 version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
-publish = false
+repository = "https://github.com/mhfen/gpui-benchkit"
+keywords = ["gpui", "benchmark", "performance", "criterion", "gui"]
+categories = ["development-tools::profiling", "gui"]
 
 [workspace.dependencies]
-gpui = { git = "https://github.com/zed-industries/gpui", rev = "dae5f99965b8da7f845223060411f6ad9058de72" }
-gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "dae5f99965b8da7f845223060411f6ad9058de72", features = ["font-kit"] }
+gpui = "0.3"
+gpui_platform = { version = "0.3", features = ["font-kit"] }

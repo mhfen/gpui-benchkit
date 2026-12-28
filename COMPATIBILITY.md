@@ -1,7 +1,8 @@
 # Compatibility
 
-gpui-benchkit pins one gpui revision (see `[workspace.dependencies]` in `Cargo.toml`). A scheduled CI job tries upstream `main` nightly; rows are added when a revision is verified.
+Releases depend on gpui from crates.io; `master` tracks gpui `main`, and a nightly CI job tests it via `[patch.crates-io]`. Rows are added when a version is verified.
 
-| gpui rev | date | status |
+| gpui | date | status |
 | --- | --- | --- |
-| dae5f99 | 2026-12-26 | tested (macOS 27, M1) |
+| 0.3.0 (crates.io) | 2026-12-28 | tested (macOS 27, M1) |
+| dae5f99 (git) | 2026-12-26 | tested (macOS 27, M1) |

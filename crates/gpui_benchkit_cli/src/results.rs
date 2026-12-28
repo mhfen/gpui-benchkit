@@ -3,17 +3,26 @@ use std::process::Command;
 
 pub const RESULTS_SCHEMA: u64 = 1;
 
-/// Fragment of the gpui `source` in `Cargo.lock`, i.e. the pinned commit.
+/// gpui's identity from `Cargo.lock`: the git commit, or `<version> (crates.io)`.
 pub fn gpui_rev(lock: &str) -> Result<String, String> {
     let mut in_gpui = false;
+    let mut version = None;
     for line in lock.lines() {
         if line == "[[package]]" {
             in_gpui = false;
+            version = None;
         } else if line == "name = \"gpui\"" {
             in_gpui = true;
+        } else if let (true, Some(v)) = (in_gpui, line.strip_prefix("version = ")) {
+            version = Some(v.trim_matches('"').to_string());
         } else if let (true, Some(source)) = (in_gpui, line.strip_prefix("source = ")) {
+            let source = source.trim_matches('"');
+            if source.starts_with("registry+") {
+                return version
+                    .map(|v| format!("{v} (crates.io)"))
+                    .ok_or_else(|| "gpui registry package has no version".to_string());
+            }
             return source
-                .trim_matches('"')
                 .rsplit_once('#')
                 .map(|(_, rev)| rev.to_string())
                 .ok_or_else(|| format!("gpui source has no `#<rev>` fragment: {source}"));
@@ -73,11 +82,21 @@ mod tests {
     }
 
     #[test]
-    fn real_lockfile_yields_pinned_rev() {
+    fn gpui_rev_from_registry_is_version() {
+        let lock = "[[package]]\nname = \"gpui\"\nversion = \"0.3.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"x\"\n";
+        assert_eq!(gpui_rev(lock).unwrap(), "0.3.0 (crates.io)");
+    }
+
+    #[test]
+    fn gpui_rev_version_does_not_leak_across_packages() {
+        let lock = "[[package]]\nname = \"gpui_util\"\nversion = \"9.9.9\"\n\n[[package]]\nname = \"gpui\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
+        assert!(gpui_rev(lock).is_err());
+    }
+
+    // Registry or git: the nightly job patches gpui to a git rev.
+    #[test]
+    fn real_lockfile_yields_gpui_identity() {
         let lock = include_str!("../../../Cargo.lock");
-        assert_eq!(
-            gpui_rev(lock).unwrap(),
-            "dae5f99965b8da7f845223060411f6ad9058de72"
-        );
+        assert!(gpui_rev(lock).is_ok());
     }
 }

@@ -18,13 +18,19 @@ All four must pass; CI runs them on macOS and Linux.
 - **Numbers can't lie:** a reported figure must be backed by a check that ran. Anything parsed rather than read from an API is labeled `"source": "stderr"`.
 - **Commits:** [Conventional Commits](https://www.conventionalcommits.org), imperative and short. PRs are squash-merged.
 
-## New gpui rev
+## New gpui version
 
-1. Bump `rev` for `gpui` and `gpui_platform` in `Cargo.toml`; `cargo update -p gpui -p gpui_platform`.
+1. Bump the `gpui` and `gpui_platform` versions in `Cargo.toml`; `cargo update -p gpui -p gpui_platform`.
 2. Run the checks above and the README quickstart.
 3. Add a row to `COMPATIBILITY.md`.
 
-The nightly CI job builds against gpui `main` and flags breakage early.
+The nightly CI job builds against gpui `main` via `[patch.crates-io]` and flags breakage early. If `main` breaks the kit and the fix won't build on the released gpui, `master` moves to `main` and the README says so.
+
+## Releasing
+
+1. Bump `version` in `[workspace.package]`; add a `COMPATIBILITY.md` row.
+2. `cargo publish -p gpui_benchkit`, then `cargo publish -p gpui_benchkit_cli`.
+3. Tag `vX.Y.Z`.
 
 ## Security
 

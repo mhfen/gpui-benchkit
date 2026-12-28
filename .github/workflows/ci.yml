@@ -64,8 +64,12 @@ jobs:
           set -euo pipefail
           head=$(git ls-remote https://github.com/zed-industries/gpui refs/heads/main | cut -f1)
           test -n "$head"
-          sed -i '' -E "s/rev = \"[0-9a-f]{40}\"/rev = \"$head\"/" Cargo.toml
-          grep -c "$head" Cargo.toml
+          cat >> Cargo.toml <<EOF
+
+          [patch.crates-io]
+          gpui = { git = "https://github.com/zed-industries/gpui", rev = "$head" }
+          gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "$head" }
+          EOF
           echo "gpui main: $head"
       - run: cargo update -p gpui -p gpui_platform
       - run: cargo test --workspace --all-features

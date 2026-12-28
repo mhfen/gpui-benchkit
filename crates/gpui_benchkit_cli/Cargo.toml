@@ -3,7 +3,11 @@ name = "gpui_benchkit_cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish.workspace = true
+description = "CLI for gpui-benchkit: merge bench results, compare for regressions, diagnose setup traps."
+repository.workspace = true
+readme = "../../README.md"
+keywords.workspace = true
+categories.workspace = true
 
 [[bin]]
 name = "gpui-benchkit"

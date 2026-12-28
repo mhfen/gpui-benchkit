@@ -3,7 +3,11 @@ name = "gpui_benchkit"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish.workspace = true
+description = "Validated headless benchmarks for GPUI apps: virtual clock, scenario checks, cadence proof."
+repository.workspace = true
+readme = "../../README.md"
+keywords.workspace = true
+categories.workspace = true
 
 [features]
 bench = ["gpui/bench-support", "gpui_platform/bench-support"]

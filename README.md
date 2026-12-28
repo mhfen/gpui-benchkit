@@ -6,7 +6,7 @@ Dev-time performance toolkit for [GPUI](https://github.com/zed-industries/gpui) 
 - `gpui-benchkit` (CLI): `report`, `compare`, `doctor`.
 - `skills/gpui-benchkit/SKILL.md`: Claude Code skill for the workflow below.
 
-Not published to crates.io; use it as a git dependency. Pinned gpui revision: see [COMPATIBILITY.md](COMPATIBILITY.md).
+Depends on gpui from crates.io (`0.3`). Apps that pin gpui by git rev add a `[patch.crates-io]` (below). Tested versions: [COMPATIBILITY.md](COMPATIBILITY.md).
 
 ## Quickstart (demo bench)
 
@@ -23,10 +23,7 @@ The bench writes per-scenario side files to `target/benchkit/`; `report` merges 
 ## Install the CLI
 
 ```sh
-# from a local checkout
-cargo install --path crates/gpui_benchkit_cli
-# or straight from git, pinned to the rev your app depends on
-cargo install --git https://github.com/mhfen/gpui-benchkit --rev <same rev as your dev-dependency> gpui_benchkit_cli
+cargo install gpui_benchkit_cli
 ```
 
 This installs the `gpui-benchkit` binary. Run `report`, `compare` and `doctor` from your app's workspace root, where `target/` and `Cargo.lock` live.
@@ -35,14 +32,24 @@ This installs the `gpui-benchkit` binary. Run `report`, `compare` and `doctor` f
 
 ```toml
 [dev-dependencies]
-gpui_benchkit = { git = "https://github.com/mhfen/gpui-benchkit", features = ["bench"] }
-gpui = { git = "https://github.com/zed-industries/gpui", rev = "<same rev as COMPATIBILITY.md>", features = ["bench-support"] }
-gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "<same rev>", features = ["font-kit"] }
+gpui_benchkit = { version = "0.1", features = ["bench"] }
+gpui = { version = "0.3", features = ["bench-support"] }
+gpui_platform = { version = "0.3", features = ["font-kit"] }
 
 [[bench]]
 name = "frame"
 harness = false
 ```
+
+If your app pins gpui by git rev, point the kit at the same gpui, or you get two incompatible copies:
+
+```toml
+[patch.crates-io]
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "<your rev>" }
+gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "<your rev>" }
+```
+
+For gpui newer than the last kit release, depend on the kit's `master` (`git = "https://github.com/mhfen/gpui-benchkit"`); it tracks gpui `main`.
 
 `font-kit` is required: without it text renders blank while tests still pass. Because the kit's own `gpui_platform` dependency enables it in your test and bench graphs, benches render text even where your app binary might not; `doctor` flags a feature split.
 

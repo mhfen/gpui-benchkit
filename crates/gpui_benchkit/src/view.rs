@@ -1,7 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
-use gpui::randomized_element_tree::PrimitiveCounts;
 use gpui::{px, size, App, BenchAppContext, Context, Render, Window};
 
 use crate::check::{Cadence, CheckError};
@@ -87,24 +86,29 @@ pub struct SceneStats {
     pub total: u64,
 }
 
-impl From<PrimitiveCounts> for SceneStats {
-    fn from(c: PrimitiveCounts) -> Self {
-        let primitives: BTreeMap<&'static str, u64> = [
-            ("quads", c.quads),
-            ("shadows", c.shadows),
-            ("paths", c.paths),
-            ("underlines", c.underlines),
-            ("monochrome_sprites", c.monochrome_sprites),
-            ("subpixel_sprites", c.subpixel_sprites),
-            ("polychrome_sprites", c.polychrome_sprites),
-            ("surfaces", c.surfaces),
-            ("native_views", c.native_views),
-        ]
-        .into_iter()
-        .map(|(k, v)| (k, v as u64))
-        .collect();
+impl SceneStats {
+    fn from_counts(counts: [(&'static str, usize); 9]) -> Self {
+        let primitives: BTreeMap<&'static str, u64> =
+            counts.into_iter().map(|(k, v)| (k, v as u64)).collect();
         let total = primitives.values().sum();
         Self { primitives, total }
+    }
+}
+
+// Reads `Scene`'s public fields: `primitive_counts()` is not in gpui 0.3.0.
+impl From<&gpui::Scene> for SceneStats {
+    fn from(s: &gpui::Scene) -> Self {
+        Self::from_counts([
+            ("quads", s.quads.len()),
+            ("shadows", s.shadows.len()),
+            ("paths", s.paths.len()),
+            ("underlines", s.underlines.len()),
+            ("monochrome_sprites", s.monochrome_sprites.len()),
+            ("subpixel_sprites", s.subpixel_sprites.len()),
+            ("polychrome_sprites", s.polychrome_sprites.len()),
+            ("surfaces", s.surfaces.len()),
+            ("native_views", s.native_views.len()),
+        ])
     }
 }
 
@@ -190,7 +194,7 @@ pub fn bench_view<V: Render + 'static>(
     cx.run_until_idle();
 
     let scene_stats = |window: &mut gpui::BenchWindowContext| {
-        window.update(|window, _| SceneStats::from(window.rendered_scene().primitive_counts()))
+        window.update(|window, _| SceneStats::from(window.rendered_scene()))
     };
     let check_scene = |window: &mut gpui::BenchWindowContext, stats: &SceneStats, phase: Phase| {
         if stats.total == 0 {
@@ -217,10 +221,6 @@ pub fn bench_view<V: Render + 'static>(
             fail(spec, check, detail);
         }
     };
-    window.update(|window, _| {
-        let label = format_args!("{}/{}", spec.group, spec.name);
-        window.rendered_scene().report_scene_stats(label);
-    });
     let pre = scene_stats(&mut window);
     check_scene(&mut window, &pre, Phase::Pre);
     let test_mode = is_test_mode(std::env::args());
@@ -292,17 +292,17 @@ mod tests {
 
     #[test]
     fn scene_stats_from_counts() {
-        let stats = SceneStats::from(PrimitiveCounts {
-            quads: 1,
-            shadows: 2,
-            paths: 3,
-            underlines: 4,
-            monochrome_sprites: 5,
-            subpixel_sprites: 6,
-            polychrome_sprites: 7,
-            surfaces: 8,
-            native_views: 9,
-        });
+        let stats = SceneStats::from_counts([
+            ("quads", 1),
+            ("shadows", 2),
+            ("paths", 3),
+            ("underlines", 4),
+            ("monochrome_sprites", 5),
+            ("subpixel_sprites", 6),
+            ("polychrome_sprites", 7),
+            ("surfaces", 8),
+            ("native_views", 9),
+        ]);
         let expect = [
             ("quads", 1),
             ("shadows", 2),
