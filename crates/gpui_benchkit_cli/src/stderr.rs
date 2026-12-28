@@ -272,7 +272,7 @@ mod tests {
         let log = format!("{iter_block}{HEAD}{ALLOCS}{GPU}");
         let map = parse_with(&log, &want(&["Demo/x"]), false).unwrap();
         assert_eq!(map.keys().collect::<Vec<_>>(), ["Demo/x"]);
-        let err = parse_with(&log, &want(&["Demo/x", "Sim/enemies/500"]), false).unwrap_err();
+        let err = parse_with(&log, &want(&["Demo/x", "Sim/500"]), false).unwrap_err();
         assert!(
             err.contains("Sim/step/enemies/500") && err.contains("GPU frame time"),
             "{err}"
