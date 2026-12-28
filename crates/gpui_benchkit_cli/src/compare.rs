@@ -56,7 +56,7 @@ const METRICS: [Metric; 7] = [
         gpu_only: false,
         optional: false,
         count: false,
-        non_negative: false,
+        non_negative: true,
     },
     Metric {
         key: "bytes_per_frame",
@@ -171,14 +171,20 @@ fn required(
     row: &Value,
     side: &str,
     scenario: &str,
-    metric: &str,
+    metric: &Metric,
     path: &Path,
 ) -> Result<f64, String> {
-    metric_value(row, metric)
+    let key = metric.key;
+    let value = if metric.non_negative {
+        non_negative_value(row, key)
+    } else {
+        metric_value(row, key)
+    };
+    value
         .map_err(|e| format!("{scenario}: {side} {e}"))?
         .ok_or_else(|| {
             format!(
-                "{scenario}: gated metric `{metric}` is null in {side} ({}); rerun the report with the data it needs",
+                "{scenario}: gated metric `{key}` is null in {side} ({}); rerun the report with the data it needs",
                 path.display()
             )
         })
@@ -268,8 +274,8 @@ fn evaluate(base: &Value, new: &Value, opts: &Options) -> Result<Vec<Row>, Strin
                     }
                 }
             }
-            let b = required(base_row, "BASE", name, metric.key, &opts.base)?;
-            let n = required(new_row, "NEW", name, metric.key, &opts.new)?;
+            let b = required(base_row, "BASE", name, metric, &opts.base)?;
+            let n = required(new_row, "NEW", name, metric, &opts.new)?;
             rows.push(Row {
                 scenario: name.clone(),
                 metric: metric.key,
@@ -497,6 +503,20 @@ mod tests {
                     "{bad}: {err}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn compare_refuses_negative_allocs_in_either_file() {
+        let bad = doc(vec![row("a", 10.0, sourced(-3.0), sourced(0.2))]);
+        for (base, new, side) in [(&simple(10.0), &bad, "NEW"), (&bad, &simple(10.0), "BASE")] {
+            let err = exec(base, new, |_| {}).unwrap_err();
+            assert!(
+                err.contains(&format!(
+                    "a: {side} `allocs_per_frame` must be a non-negative finite number"
+                )),
+                "{err}"
+            );
         }
     }
 
