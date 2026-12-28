@@ -11,7 +11,7 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage: gpui-benchkit report [--target DIR] [--lockfile PATH] [--log FILE] [--out FILE] [--allow-mixed] [--no-git]
                               [--scaling-factor F=1.5]
-       gpui-benchkit compare BASE NEW [--threshold PCT=5] [--noise-floor-ms MS=0.05] [--gpu] [--force]
+       gpui-benchkit compare BASE NEW [--threshold PCT=5] [--noise-floor-ms MS=0.05] [--gpu] [--force] [--markdown]
        gpui-benchkit doctor [--manifest-path P] [--json] [--verbose]
 
   --target       dir holding benchkit/ and criterion/; default $CARGO_TARGET_DIR, else <lockfile's
@@ -22,6 +22,8 @@ const USAGE: &str = "usage: gpui-benchkit report [--target DIR] [--lockfile PATH
                  checked, but old criterion data newer than its own side file is reported as is
   --scaling-factor  flag a scaling series (ScenarioSpec::scaling) as superlinear when its last
                  ms-per-1k-entities slope exceeds the first by this factor; a warning, exit code unchanged
+  --markdown     print compare's result as a GitHub-flavored markdown table (refusals too); verdicts and
+                 exit codes are unchanged
   compare exit codes: 0 no regression, 1 regression, 2 refused or invalid input
   doctor exit codes: 0 no errors (warnings allowed), 1 error finding, 2 cargo failed or bad input";
 
@@ -70,6 +72,7 @@ fn parse_compare_args(
     let mut args = args;
     let mut paths = Vec::new();
     let (mut threshold, mut floor, mut gpu, mut force) = (5.0, 0.05, false, false);
+    let mut markdown = false;
     while let Some(arg) = args.next() {
         let mut number = |name: &str| {
             let raw = args
@@ -83,6 +86,7 @@ fn parse_compare_args(
             "--noise-floor-ms" => floor = number("--noise-floor-ms")?,
             "--gpu" => gpu = true,
             "--force" => force = true,
+            "--markdown" => markdown = true,
             "--help" | "-h" => return Ok(None),
             other if other.starts_with("--") => {
                 return Err(format!("unknown argument `{other}`\n{USAGE}"))
@@ -97,6 +101,7 @@ fn parse_compare_args(
         noise_floor_ms: floor,
         gpu,
         force,
+        markdown,
         ..compare::Options::new(base, new)
     }))
 }
@@ -194,8 +199,16 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!((o.base, o.new), ("a.json".into(), "b.json".into()));
-        assert!(o.gpu && !o.force);
+        assert!(o.gpu && !o.force && !o.markdown);
         assert_eq!((o.threshold_pct, o.noise_floor_ms), (2.5, 0.05));
+    }
+
+    #[test]
+    fn compare_args_parse_markdown_flag() {
+        let o = parse_compare_args(args(&["a.json", "b.json", "--markdown"]))
+            .unwrap()
+            .unwrap();
+        assert!(o.markdown);
     }
 
     #[test]

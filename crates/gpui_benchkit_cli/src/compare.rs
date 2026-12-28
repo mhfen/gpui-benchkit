@@ -14,6 +14,7 @@ pub struct Options {
     pub noise_floor_ms: f64,
     pub gpu: bool,
     pub force: bool,
+    pub markdown: bool,
 }
 
 impl Options {
@@ -25,6 +26,7 @@ impl Options {
             noise_floor_ms: 0.05,
             gpu: false,
             force: false,
+            markdown: false,
         }
     }
 }
@@ -318,6 +320,73 @@ fn table(rows: &[Row]) -> String {
     out
 }
 
+fn escape_md(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\\' | '|' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '&' | '~' => {
+                out.push('\\');
+                out.push(c);
+            }
+            '\n' | '\r' => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn markdown_notes(opts: &Options) -> Vec<&'static str> {
+    let mut notes = Vec::new();
+    if !opts.gpu {
+        notes.push("GPU time is not gated (pass `--gpu`).");
+    }
+    if opts.force {
+        notes.push("`--force`: machine and gpui revision were not checked.");
+    }
+    notes
+}
+
+fn markdown(rows: &[Row], opts: &Options) -> String {
+    let regressions = rows.iter().filter(|r| r.regressed).count();
+    let mut out = match regressions {
+        0 => "### ✅ no regressions\n\n".to_string(),
+        1 => "### ❌ 1 regression\n\n".to_string(),
+        n => format!("### ❌ {n} regressions\n\n"),
+    };
+    out.push_str("| scenario | metric | base | new | delta | verdict |\n");
+    out.push_str("| --- | --- | ---: | ---: | ---: | --- |\n");
+    for r in rows {
+        let verdict = if r.regressed {
+            "❌ **regression**"
+        } else {
+            "ok"
+        };
+        out.push_str(&format!(
+            "| {} | `{}` | {:.4} | {:.4} | {} | {} |\n",
+            escape_md(&r.scenario),
+            r.metric,
+            r.base,
+            r.new,
+            delta_pct(r.base, r.new),
+            verdict
+        ));
+    }
+    for note in markdown_notes(opts) {
+        out.push_str(&format!("\n> {note}\n"));
+    }
+    out
+}
+
+fn markdown_refusal(error: &str) -> String {
+    let longest_run = error
+        .split(|c| c != '`')
+        .map(str::len)
+        .max()
+        .unwrap_or_default();
+    let fence = "`".repeat(longest_run.max(2) + 1);
+    format!("### ⚠️ compare refused\n\n{fence}\n{error}\n{fence}\n")
+}
+
 /// Returns the process exit code: 0 clean, 1 regression.
 pub fn run(opts: &Options) -> Result<i32, String> {
     if !opts.threshold_pct.is_finite() || opts.threshold_pct < 0.0 {
@@ -326,8 +395,23 @@ pub fn run(opts: &Options) -> Result<i32, String> {
     if !opts.noise_floor_ms.is_finite() || opts.noise_floor_ms < 0.0 {
         return Err(format!("invalid --noise-floor-ms {}", opts.noise_floor_ms));
     }
-    let rows = evaluate(&load(&opts.base)?, &load(&opts.new)?, opts)?;
-    print!("{}", table(&rows));
+    let evaluated = load(&opts.base)
+        .and_then(|base| Ok((base, load(&opts.new)?)))
+        .and_then(|(base, new)| evaluate(&base, &new, opts));
+    let rows = match evaluated {
+        Ok(rows) => rows,
+        Err(e) => {
+            if opts.markdown {
+                print!("{}", markdown_refusal(&e));
+            }
+            return Err(e);
+        }
+    };
+    if opts.markdown {
+        print!("{}", markdown(&rows, opts));
+    } else {
+        print!("{}", table(&rows));
+    }
     Ok(i32::from(rows.iter().any(|r| r.regressed)))
 }
 
@@ -637,5 +721,82 @@ mod tests {
             text.contains("allocs_per_frame") && text.contains("ok"),
             "{text}"
         );
+    }
+
+    fn md_opts() -> Options {
+        Options {
+            markdown: true,
+            ..Options::new("b".into(), "n".into())
+        }
+    }
+
+    fn two_metric_rows(new_cpu: f64) -> Vec<Row> {
+        evaluate(&simple(10.0), &simple(new_cpu), &md_opts()).unwrap()
+    }
+
+    #[test]
+    fn markdown_regression_has_header_table_and_verdicts() {
+        let text = markdown(&two_metric_rows(10.6), &md_opts());
+        let expected = "### ❌ 1 regression\n\n\
+            | scenario | metric | base | new | delta | verdict |\n\
+            | --- | --- | ---: | ---: | ---: | --- |\n\
+            | Demo/a | `cpu_excl_mean_ms` | 10.0000 | 10.6000 | +6.0% | ❌ **regression** |\n\
+            | Demo/a | `allocs_per_frame` | 7.0000 | 7.0000 | +0.0% | ok |\n\
+            \n> GPU time is not gated (pass `--gpu`).\n";
+        assert_eq!(text, expected);
+    }
+
+    #[test]
+    fn markdown_clean_run_says_no_regressions() {
+        let text = markdown(&two_metric_rows(10.0), &md_opts());
+        assert!(text.starts_with("### ✅ no regressions\n"), "{text}");
+        assert!(!text.contains("regression**"), "{text}");
+    }
+
+    #[test]
+    fn markdown_counts_plural_regressions_and_notes_gpu_and_force() {
+        let new = doc(vec![row("a", 20.0, sourced(9.0), sourced(0.2))]);
+        let opts = Options {
+            gpu: true,
+            force: true,
+            ..md_opts()
+        };
+        let text = markdown(&evaluate(&simple(10.0), &new, &opts).unwrap(), &opts);
+        assert!(text.starts_with("### ❌ 2 regressions\n"), "{text}");
+        assert!(!text.contains("not gated"), "{text}");
+        assert!(text.contains("`--force`"), "{text}");
+        assert!(text.contains("`gpu_mean_ms`"), "{text}");
+    }
+
+    #[test]
+    fn markdown_escapes_pipes_and_newlines_in_scenario_names() {
+        let mut base = simple(10.0);
+        base["scenarios"][0]["name"] = json!("a|b\n<x>");
+        let rows = evaluate(&base, &base, &md_opts()).unwrap();
+        let text = markdown(&rows, &md_opts());
+        assert!(text.contains("| Demo/a\\|b \\<x\\> |"), "{text}");
+        for line in text.lines().filter(|l| l.starts_with("| Demo")) {
+            assert_eq!(line.replace("\\|", "").matches('|').count(), 7, "{line}");
+        }
+    }
+
+    #[test]
+    fn markdown_refusal_fences_the_error_past_any_backtick_run() {
+        let text = markdown_refusal("`machine` differs\nsecond | ```line");
+        assert_eq!(
+            text,
+            "### ⚠️ compare refused\n\n````\n`machine` differs\nsecond | ```line\n````\n"
+        );
+    }
+
+    #[test]
+    fn markdown_keeps_exit_codes() {
+        let tweak = |o: &mut Options| o.markdown = true;
+        assert_eq!(exec(&simple(10.0), &simple(10.6), tweak), Ok(1));
+        assert_eq!(exec(&simple(10.0), &simple(10.4), tweak), Ok(0));
+        let mut other = simple(10.0);
+        other["machine"]["model"] = json!("M3");
+        let err = exec(&simple(10.0), &other, tweak).unwrap_err();
+        assert!(err.contains("machine"), "{err}");
     }
 }
