@@ -4,6 +4,10 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![warn(missing_docs)]
 
+// Linked only so `bench` enables gpui_platform/bench-support (font-kit text) for dependents.
+#[cfg(feature = "bench")]
+use gpui_platform as _;
+
 /// Scenario check failures and cadence tracking.
 pub mod check;
 /// Deterministic virtual clock.

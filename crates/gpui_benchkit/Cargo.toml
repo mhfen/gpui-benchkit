@@ -10,11 +10,11 @@ keywords.workspace = true
 categories.workspace = true
 
 [features]
-bench = ["gpui/bench-support", "gpui_platform/bench-support"]
+bench = ["gpui/bench-support", "dep:gpui_platform", "gpui_platform/bench-support"]
 
 [dependencies]
 gpui.workspace = true
-gpui_platform.workspace = true
+gpui_platform = { workspace = true, optional = true }
 
 [[bench]]
 name = "demo"
