@@ -1,12 +1,16 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const REPORT_HEADER: &str = "GPUI bench report (all observed iterations): ";
+/// Printed by `bench_view` after each record: `gpui-benchkit: run <run_id> <group>/<name>`.
+const RUN_MARKER: &str = "gpui-benchkit: run ";
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct StderrStats {
     pub gpu_mean_ns: Option<f64>,
     pub allocs_per_frame: Option<f64>,
     pub bytes_per_frame: Option<f64>,
+    /// `run_id` of the last marker line for this scenario before its report block.
+    pub run_id: Option<String>,
 }
 
 fn indent(line: &str) -> usize {
@@ -103,26 +107,50 @@ fn parse_block(name: &str, lines: &[&str], gpu_optional: bool) -> Result<StderrS
     Ok(stats)
 }
 
-/// GPU timing may only be absent off macOS.
-pub fn parse(log: &str) -> Result<BTreeMap<String, StderrStats>, String> {
-    parse_with(log, !cfg!(target_os = "macos"))
+/// Parses only the report blocks named in `wanted` (`Group/scenario` keys); others, such as
+/// `bench_iter` blocks without GPU timing, are skipped. GPU timing may only be absent off macOS.
+pub fn parse(
+    log: &str,
+    wanted: &BTreeSet<String>,
+) -> Result<BTreeMap<String, StderrStats>, String> {
+    parse_with(log, wanted, !cfg!(target_os = "macos"))
 }
 
-fn parse_with(log: &str, gpu_optional: bool) -> Result<BTreeMap<String, StderrStats>, String> {
+fn parse_with(
+    log: &str,
+    wanted: &BTreeSet<String>,
+    gpu_optional: bool,
+) -> Result<BTreeMap<String, StderrStats>, String> {
     let lines: Vec<&str> = log.lines().collect();
+    let mut markers: BTreeMap<&str, &str> = BTreeMap::new();
     let mut out = BTreeMap::new();
     for (i, line) in lines.iter().enumerate() {
+        if let Some((id, key)) = line
+            .strip_prefix(RUN_MARKER)
+            .and_then(|rest| rest.split_once(' '))
+        {
+            markers.insert(key.trim(), id);
+            continue;
+        }
         let Some(name) = line.strip_prefix(REPORT_HEADER) else {
             continue;
         };
+        let key = normalize(name);
+        if !wanted.contains(&key) {
+            continue;
+        }
         let end = lines[i + 1..]
             .iter()
             .position(|l| indent(l) == 0)
             .map_or(lines.len(), |n| i + 1 + n);
-        out.insert(
-            normalize(name),
-            parse_block(name.trim(), &lines[i + 1..end], gpu_optional)?,
-        );
+        let mut stats = parse_block(name.trim(), &lines[i + 1..end], gpu_optional)?;
+        stats.run_id = markers.get(key.as_str()).map(|id| (*id).to_string());
+        if out.insert(key.clone(), stats).is_some() {
+            return Err(format!(
+                "{key}: more than one GPUI report block in the log (concatenated logs?); \
+                 pass the log of a single run"
+            ));
+        }
     }
     Ok(out)
 }
@@ -133,9 +161,13 @@ mod tests {
 
     const REAL: &str = include_str!("../tests/fixtures/demo-plain-2000.log");
 
+    fn want(keys: &[&str]) -> BTreeSet<String> {
+        keys.iter().map(|k| k.to_string()).collect()
+    }
+
     #[test]
     fn stderr_parses_real_gpui_report() {
-        let map = parse(REAL).unwrap();
+        let map = parse(REAL, &want(&["Demo/plain-2000"])).unwrap();
         let s = &map["Demo/plain-2000"];
         assert!(s.gpu_mean_ns.unwrap() > 0.0);
         assert_eq!(s.gpu_mean_ns, Some(248_000.0));
@@ -145,8 +177,13 @@ mod tests {
 
     #[test]
     fn stderr_parses_every_scenario_in_full_log() {
-        let map = parse(include_str!("../tests/fixtures/demo-full.log")).unwrap();
-        for key in ["Demo/plain-2000", "Demo/plain-10000", "Demo/rounded-2000"] {
+        let keys = ["Demo/plain-2000", "Demo/plain-10000", "Demo/rounded-2000"];
+        let map = parse(
+            include_str!("../tests/fixtures/demo-full.log"),
+            &want(&keys),
+        )
+        .unwrap();
+        for key in keys {
             assert!(map[key].gpu_mean_ns.unwrap() > 0.0, "{key}");
             assert!(map[key].allocs_per_frame.unwrap() > 0.0, "{key}");
         }
@@ -159,7 +196,7 @@ mod tests {
     #[test]
     fn stderr_missing_mean_is_error() {
         let log = format!("{HEAD}{ALLOCS}  GPU frame time:\n    samples: 3\n    p50: 0.2ms\n");
-        let err = parse(&log).unwrap_err();
+        let err = parse(&log, &want(&["Demo/x"])).unwrap_err();
         assert!(
             err.contains("GPU frame time") && err.contains("Demo/scenario/x"),
             "{err}"
@@ -169,7 +206,9 @@ mod tests {
     #[test]
     fn stderr_mean_of_other_histogram_is_not_used() {
         let log = format!("{HEAD}{ALLOCS}  window draw:\n    mean: 0.5ms\n  GPU frame time:\n    samples: 3\n  other:\n    mean: 0.9ms\n");
-        assert!(parse(&log).unwrap_err().contains("GPU frame time"));
+        assert!(parse(&log, &want(&["Demo/x"]))
+            .unwrap_err()
+            .contains("GPU frame time"));
     }
 
     #[test]
@@ -177,17 +216,17 @@ mod tests {
         let renamed = REAL
             .replace("allocations per iteration:", "heap allocs per iteration:")
             .replace("foreground heap allocs", "foreground allocations");
-        let err = parse(&renamed).unwrap_err();
+        let err = parse(&renamed, &want(&["Demo/plain-2000"])).unwrap_err();
         assert!(
             err.contains("Demo/scenario/plain-2000") && err.contains("allocations per iteration"),
             "{err}"
         );
         let renamed = REAL.replace("allocated bytes per iteration:", "bytes per iteration:");
-        assert!(parse(&renamed)
+        assert!(parse(&renamed, &want(&["Demo/plain-2000"]))
             .unwrap_err()
             .contains("allocated bytes per iteration"));
         let renamed = REAL.replace("GPU frame time:", "GPU time:");
-        assert!(parse_with(&renamed, false)
+        assert!(parse_with(&renamed, &want(&["Demo/plain-2000"]), false)
             .unwrap_err()
             .contains("GPU frame time"));
     }
@@ -195,29 +234,76 @@ mod tests {
     #[test]
     fn stderr_gpu_section_absence_depends_on_host() {
         let log = format!("{HEAD}{ALLOCS}");
-        assert!(parse_with(&log, false)
+        assert!(parse_with(&log, &want(&["Demo/x"]), false)
             .unwrap_err()
             .contains("GPU frame time"));
-        assert_eq!(parse_with(&log, true).unwrap()["Demo/x"].gpu_mean_ns, None);
+        assert_eq!(
+            parse_with(&log, &want(&["Demo/x"]), true).unwrap()["Demo/x"].gpu_mean_ns,
+            None
+        );
     }
 
     #[test]
     fn stderr_unknown_unit_is_error() {
         let log = format!("{HEAD}{GPU}  allocated bytes per iteration: median 8 bytes (min 1, max 2, samples 2)\n  allocations per iteration: median 1.5 T allocations (min 1, max 2, samples 3)\n");
-        let err = parse(&log).unwrap_err();
+        let err = parse(&log, &want(&["Demo/x"])).unwrap_err();
         assert!(
             err.contains("allocations per iteration") && err.contains("unknown unit"),
             "{err}"
         );
         let log = log.replace("1.5 T allocations", "1.5 widgets");
-        assert!(parse(&log).unwrap_err().contains("unknown unit"));
+        assert!(parse(&log, &want(&["Demo/x"]))
+            .unwrap_err()
+            .contains("unknown unit"));
     }
 
     #[test]
     fn stderr_scales_prefixed_values() {
         let log = format!("{HEAD}{GPU}  allocations per iteration: median 1.500 K allocations (min 1, max 2, samples 3)\n  allocated bytes per iteration: median 2.000 M bytes (min 1, max 2, samples 3)\n");
-        let s = &parse(&log).unwrap()["Demo/x"];
+        let s = &parse(&log, &want(&["Demo/x"])).unwrap()["Demo/x"];
         assert_eq!(s.allocs_per_frame, Some(1500.0));
         assert_eq!(s.bytes_per_frame, Some(2e6));
+    }
+
+    #[test]
+    fn stderr_skips_blocks_that_are_not_wanted() {
+        // A bench_iter block has allocations but no GPU section; it must not fail the parse.
+        let iter_block = "GPUI bench report (all observed iterations): Sim/step/enemies/500\n  allocations per iteration: median 3.000 allocations (min 3, max 3, samples 2)\n  allocated bytes per iteration: median 64.000 bytes (min 64, max 64, samples 2)\n";
+        let log = format!("{iter_block}{HEAD}{ALLOCS}{GPU}");
+        let map = parse_with(&log, &want(&["Demo/x"]), false).unwrap();
+        assert_eq!(map.keys().collect::<Vec<_>>(), ["Demo/x"]);
+        let err = parse_with(&log, &want(&["Demo/x", "Sim/enemies/500"]), false).unwrap_err();
+        assert!(
+            err.contains("Sim/step/enemies/500") && err.contains("GPU frame time"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn stderr_wanted_duplicate_is_error() {
+        let one = format!("{HEAD}{ALLOCS}{GPU}");
+        let err = parse_with(&format!("{one}{one}"), &want(&["Demo/x"]), false).unwrap_err();
+        assert!(
+            err.contains("Demo/x") && err.contains("more than one"),
+            "{err}"
+        );
+        // Unwanted duplicates are not our business.
+        assert!(parse_with(&format!("{one}{one}"), &want(&[]), false)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn stderr_binds_the_latest_run_marker_before_the_block() {
+        let log = format!(
+            "gpui-benchkit: run 11 Demo/x\ngpui-benchkit: run 22 Demo/y\ngpui-benchkit: run 33 Demo/x\nBenchmarking noise\n{HEAD}{ALLOCS}{GPU}"
+        );
+        let map = parse_with(&log, &want(&["Demo/x"]), false).unwrap();
+        assert_eq!(map["Demo/x"].run_id.as_deref(), Some("33"));
+        let bare = format!("{HEAD}{ALLOCS}{GPU}");
+        assert_eq!(
+            parse_with(&bare, &want(&["Demo/x"]), false).unwrap()["Demo/x"].run_id,
+            None
+        );
     }
 }
