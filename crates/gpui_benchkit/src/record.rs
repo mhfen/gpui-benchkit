@@ -22,6 +22,8 @@ pub struct ScenarioRecord {
     pub excluded_ns: u128,
     /// Scene primitive counts by kind.
     pub primitives: BTreeMap<&'static str, u64>,
+    /// Draw batches in the scene; `None` when the scenario never rendered one.
+    pub batches: Option<u64>,
     /// Cadence observed, if one was declared.
     pub cadence: Option<Cadence>,
     /// Declared per-frame budget in ms; `report` enforces it against gpui's dirty-to-draw p95.
@@ -152,6 +154,7 @@ fn blank(rec: &ScenarioRecord) -> ScenarioRecord {
         frames: 0,
         excluded_ns: 0,
         primitives: BTreeMap::new(),
+        batches: None,
         cadence: None,
         inputs: None,
         checks: Vec::new(),
@@ -199,6 +202,7 @@ pub fn mark_failed_in(
         frames: 0,
         excluded_ns: 0,
         primitives: BTreeMap::new(),
+        batches: None,
         cadence: None,
         budget_ms: None,
         scaling: None,
@@ -234,6 +238,7 @@ fn merge_into(acc: &mut ScenarioRecord, rec: &ScenarioRecord) {
         let slot = acc.primitives.entry(kind).or_insert(0);
         *slot = (*slot).max(*n);
     }
+    acc.batches = acc.batches.max(rec.batches);
     for check in &rec.checks {
         if !acc.checks.contains(check) {
             acc.checks.push(check);
@@ -341,6 +346,10 @@ fn to_json(rec: &ScenarioRecord, failed: Option<&(String, String)>) -> Json {
                     .collect(),
             ),
         ),
+        (
+            "batches".into(),
+            rec.batches.map_or(Json::Null, |b| Json::Int(b.into())),
+        ),
         ("cadence".into(), cadence),
         (
             "inputs".into(),
@@ -396,6 +405,7 @@ mod tests {
             frames,
             excluded_ns: 7,
             primitives: BTreeMap::new(),
+            batches: None,
             cadence: None,
             budget_ms: None,
             scaling: None,
@@ -512,6 +522,20 @@ mod tests {
             .count();
         assert_eq!(leftovers, 0);
         assert_eq!(path, dir.join("benchkit/g/atomic.json"));
+    }
+
+    #[test]
+    fn batches_take_max_and_absent_is_null() {
+        let dir = temp("batches");
+        let text = fs::read_to_string(record_in(&dir, rec("g", "batches", 1)).unwrap()).unwrap();
+        assert!(text.contains("\"batches\":null"), "{text}");
+        let mut a = rec("g", "batches", 1);
+        a.batches = Some(12);
+        record_in(&dir, a).unwrap();
+        let mut b = rec("g", "batches", 1);
+        b.batches = Some(7);
+        let text = fs::read_to_string(record_in(&dir, b).unwrap()).unwrap();
+        assert!(text.contains("\"batches\":12"), "{text}");
     }
 
     #[test]

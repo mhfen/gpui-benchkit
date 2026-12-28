@@ -21,10 +21,11 @@ Baseline and new runs must come from the same machine and gpui rev; `compare` re
 
 - `cx.notify()` dirties every ancestor view. Wrap per-frame siblings that did not change in `.cached(...)`.
 - Rounded or bordered quads become 5 scene primitives each (zed-industries/gpui#1205). Use plain quads for bulk markers. `check::quads_per_entity` catches this in `validate`.
+- Batch count (draw calls) is what hurts integrated GPUs. Interleaving primitive kinds or atlas textures in paint order splits batches. `check::batches_at_most(v.stats, max)` in `validate` bounds it; `stats.batches_by_kind` shows what splits.
 - `BoundsTree::insert` dominates CPU for many small primitives and its cost grows with overlap (zed-industries/gpui#1206). Many overlapping markers are expensive; do not blame your own code first.
 - Missing gpui_platform `font-kit`: text is blank, tests pass, GPU numbers look great. Run `doctor`.
 - Setup work inside the frame closure inflates CPU; wrap it in `frame.exclude.time(|| ...)`. Compare gates the excluded figure.
 
 ## Reporting
 
-State the scenario, `cpu_excl_mean_ms`, allocs per frame, primitive counts and the path to `results.json`. GPU time, allocs and bytes are parsed from gpui's stderr (`"source": "stderr"`); say so when relying on them.
+State the scenario, `cpu_excl_mean_ms`, allocs per frame, primitive and batch counts and the path to `results.json`. GPU time, allocs and bytes are parsed from gpui's stderr (`"source": "stderr"`); say so when relying on them.

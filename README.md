@@ -92,6 +92,8 @@ Naming contract: the spec's group must equal `#[gpui::bench(group = ..)]` and it
 
 `validate` receives a `Validation { stats, phase, window, cx, cadence, inputs }` and runs before (`Phase::Pre`) and after (`Phase::Post`) measurement; `Err` panics with scenario and check name. A scene with no primitives always fails (`scene_nonempty`).
 
+`v.stats` also carries `batches` and `batches_by_kind`: the draw batches gpui's `Scene::batches()` yields, which is what the renderers iterate (consecutive primitives of one kind, split per atlas texture for sprites). `check::batches_at_most(stats, max)` fails with the count and per-kind breakdown. It counts scene batches, not GPU calls: backend extras (path rasterization passes, instance-buffer growth) are not included. `report` carries `batches` and `compare` gates it like allocations; a scenario with `batches` in only one of the two results files is an error.
+
 To prove an update cadence, declare it and feed the app's update tick from the frame closure:
 
 ```rust

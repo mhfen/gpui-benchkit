@@ -47,6 +47,25 @@ pub fn quads_per_entity(
     ))
 }
 
+/// Fails when the scene needs more than `max` draw batches; batch count is what hurts integrated GPUs.
+#[cfg(feature = "bench")]
+#[cfg_attr(docsrs, doc(cfg(feature = "bench")))]
+pub fn batches_at_most(stats: &crate::view::SceneStats, max: u64) -> Result<(), String> {
+    if stats.batches <= max {
+        return Ok(());
+    }
+    let kinds: Vec<String> = stats
+        .batches_by_kind
+        .iter()
+        .map(|(kind, n)| format!("{kind} {n}"))
+        .collect();
+    Err(format!(
+        "{} batches, max {max} ({}); interleaving primitive kinds or atlas textures in paint order splits batches",
+        stats.batches,
+        kinds.join(", ")
+    ))
+}
+
 /// Update-push cadence: pushes per frame, measured over the intervals between pushes.
 ///
 /// The first tick is only a baseline. A verdict needs `min_pushes()` intervals so that the

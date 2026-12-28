@@ -115,6 +115,7 @@ struct Side {
     frames: u64,
     excluded_ns: f64,
     primitives: Value,
+    batches: Option<u64>,
     checks: Value,
     failed: Option<(String, String)>,
 }
@@ -247,6 +248,15 @@ fn read_side(path: &Path) -> Result<Side, String> {
         frames: num_field("frames")? as u64,
         excluded_ns: num_field("excluded_ns")?,
         primitives: v.get("primitives").cloned().unwrap_or_else(|| json!({})),
+        batches: match v.get("batches") {
+            None | Some(Value::Null) => None,
+            Some(b) => Some(b.as_u64().ok_or_else(|| {
+                format!(
+                    "{}: `batches` must be a non-negative integer",
+                    path.display()
+                )
+            })?),
+        },
         checks: v.get("checks").cloned().unwrap_or_else(|| json!([])),
         failed,
     })
@@ -550,6 +560,7 @@ pub fn build(opts: &Options) -> Result<Outcome, String> {
             "allocs_per_frame": sourced(stats.allocs_per_frame),
             "bytes_per_frame": sourced(stats.bytes_per_frame),
             "primitives": side.primitives,
+            "batches": side.batches,
             "cadence": side.cadence_raw,
             "inputs": side.inputs_raw,
             "input_latency_p50_ms": ms(side.inputs.as_ref().and_then(|i| i.latency_p50_ns)),
@@ -1038,6 +1049,28 @@ mod tests {
                 out.failures[0]
             );
         }
+    }
+
+    #[test]
+    fn report_carries_batches_and_nulls_legacy_side_files() {
+        let root = workspace("batches");
+        side_with(&root, "b", "1", false, "wall-time", "null", 3);
+        side_with(&root, "legacy", "1", false, "wall-time", "null", 3);
+        let path = root.join("target/benchkit/Demo/b.json");
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(
+            &path,
+            text.replace("\"cadence\":null", "\"batches\":42,\"cadence\":null"),
+        )
+        .unwrap();
+        crit(&root, "b");
+        crit(&root, "legacy");
+        let out = build(&opts(&root)).unwrap();
+        let rows = out.results["scenarios"].as_array().unwrap();
+        let batches =
+            |name: &str| rows.iter().find(|r| r["name"] == name).unwrap()["batches"].clone();
+        assert_eq!(batches("b"), 42);
+        assert!(batches("legacy").is_null());
     }
 
     #[test]

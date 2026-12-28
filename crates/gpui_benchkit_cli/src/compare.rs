@@ -37,7 +37,7 @@ struct Metric {
     optional: bool,
 }
 
-const METRICS: [Metric; 5] = [
+const METRICS: [Metric; 6] = [
     Metric {
         key: "cpu_excl_mean_ms",
         is_ms: true,
@@ -65,6 +65,12 @@ const METRICS: [Metric; 5] = [
     Metric {
         key: "input_latency_p99_ms",
         is_ms: true,
+        gpu_only: false,
+        optional: true,
+    },
+    Metric {
+        key: "batches",
+        is_ms: false,
         gpu_only: false,
         optional: true,
     },
@@ -202,7 +208,7 @@ fn evaluate(base: &Value, new: &Value, opts: &Options) -> Result<Vec<Row>, Strin
                             ("NEW", "BASE")
                         };
                         return Err(format!(
-                            "{name}: `{}` is in {has} but not {lacks}; the scenarios dispatch different input",
+                            "{name}: `{}` is in {has} but not {lacks}; the two runs recorded different data",
                             metric.key
                         ));
                     }
@@ -340,6 +346,29 @@ mod tests {
         let err = exec(&with_input(simple(10.0), 1.0, 2.0), &simple(10.0), |_| {}).unwrap_err();
         assert!(
             err.contains("input_latency_p50_ms") && err.contains("in BASE but not NEW"),
+            "{err}"
+        );
+    }
+
+    fn with_batches(mut doc: Value, batches: u64) -> Value {
+        doc["scenarios"][0]["batches"] = json!(batches);
+        doc
+    }
+
+    #[test]
+    fn compare_gates_batches_without_noise_floor() {
+        let base = with_batches(simple(10.0), 20);
+        let same = with_batches(simple(10.0), 20);
+        assert_eq!(exec(&base, &same, |o| o.noise_floor_ms = 100.0), Ok(0));
+        let more = with_batches(simple(10.0), 30);
+        assert_eq!(exec(&base, &more, |o| o.noise_floor_ms = 100.0), Ok(1));
+    }
+
+    #[test]
+    fn compare_errors_when_batches_are_in_one_file_only() {
+        let err = exec(&simple(10.0), &with_batches(simple(10.0), 20), |_| {}).unwrap_err();
+        assert!(
+            err.contains("`batches`") && err.contains("in NEW but not BASE"),
             "{err}"
         );
     }

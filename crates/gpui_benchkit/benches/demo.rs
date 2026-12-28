@@ -8,7 +8,7 @@ use gpui::{
     InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
     StatefulInteractiveElement, Styled, Window,
 };
-use gpui_benchkit::check::quads_per_entity;
+use gpui_benchkit::check::{batches_at_most, quads_per_entity};
 use gpui_benchkit::input;
 use gpui_benchkit::view::{bench_view, Phase, ScenarioSpec};
 
@@ -223,7 +223,7 @@ fn demo(demo: &Demo, cx: &mut BenchAppContext) {
             if view.rounded && quads_per_entity(stats, view.n as u64, 2.0).is_ok() {
                 return Err(format!("{quads} quads did not trip the split-quad hint"));
             }
-            Ok(())
+            batches_at_most(stats, 8)
         },
     );
 }
