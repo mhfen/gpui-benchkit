@@ -43,7 +43,7 @@ gpui-benchkit compare baseline.json target/benchkit/results.json
 
 Check wiring without timing anything (CI does this): `cargo bench -p virtual_table_example --bench table -- --test`.
 
-## Sample output
+## Sample output (`report`)
 
 Apple Silicon Mac, release build; yours will differ.
 
@@ -54,13 +54,6 @@ scaling Table/rows
       1000     0.429  -
     100000     0.400  -0.0003
 wrote target/benchkit/results.json
-
-$ gpui-benchkit compare baseline.json target/benchkit/results.json
-scenario                         metric                     base          new     delta  verdict
-Table/rows-1000                  cpu_excl_mean_ms         0.4292       0.4292     +0.0%  ok
-Table/rows-100000                cpu_excl_mean_ms         0.3999       0.3999     +0.0%  ok
-TableInput/rows-10000            cpu_excl_mean_ms         0.2287       0.2287     +0.0%  ok
-TableInput/rows-10000            input_latency_p99_ms     0.2536       0.2536     +0.0%  ok
 ```
 
-Flat cost from 1k to 100k rows is the point of virtualization; a regression to non-virtualized rendering would show as a superlinear scaling flag.
+Flat cost from 1k to 100k rows is the point of virtualization. A non-virtualized table would grow linearly, show up as a large ms/1k, and blow the 16.7 ms budget, so `report` would exit 1.

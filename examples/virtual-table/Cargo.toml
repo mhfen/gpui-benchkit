@@ -7,9 +7,9 @@ publish = false
 
 [dependencies]
 gpui.workspace = true
-gpui_platform.workspace = true
 
 [dev-dependencies]
+gpui_platform.workspace = true
 gpui_benchkit = { path = "../../crates/gpui_benchkit", features = ["bench"] }
 
 [[bench]]
