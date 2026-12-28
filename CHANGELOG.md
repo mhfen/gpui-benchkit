@@ -4,13 +4,25 @@ All notable changes are documented here. Format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-28
+
+`report` reads 0.2 side files, but `compare` refuses a 0.2 baseline (no `batches`) against 0.3 results: rerun baselines with 0.3.
+
 ### Changed
 
+- Breaking: minimum supported Rust is 1.100 (`rust-version`), the floor gpui 0.3's macros already need.
+- `gpui_platform` is optional, enabled by `bench`; no more `unused dependency` warning.
 - Breaking: `SceneStats` is now `#[non_exhaustive]` and gains public fields `batches` and `batches_by_kind`, so it can no longer be built with a struct literal outside the crate; later fields will not break callers.
 - Breaking: `record::record`, `record::record_in` and `ScenarioRecord` are now crate-private; `bench_view` is the supported way to record.
 
+### Fixed
+
+- `report` finds `Cargo.lock` from the current directory (or `--lockfile`), defaults `--target` to `CARGO_TARGET_DIR`, and skips side files written for other workspaces.
+
 ### Added
 
+- Benches run in Linux CI on software Vulkan (lavapipe); no display server needed.
+- `examples/virtual-table`: a live-updating table benched end to end.
 - `compare` gates `bytes_per_frame` (allocated bytes per frame, already in `report` rows) at `--threshold` with no noise floor; absent in both files is skipped, in one is an error, and negative or non-finite `allocs_per_frame` and `bytes_per_frame` are refused. `results.json` schema is unchanged.
 - `compare --markdown` prints a GitHub-flavored table with a verdict header (refusals as a markdown note); verdicts and exit codes are unchanged.
 - `gpui-benchkit --version` / `-V`.
@@ -43,6 +55,7 @@ First release.
 - `gpui-benchkit compare`: exits 1 on regression.
 - `gpui-benchkit doctor`: catches the missing `font-kit` trap (blank text, passing tests).
 
-[Unreleased]: https://github.com/mhfen/gpui-benchkit/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/mhfen/gpui-benchkit/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/mhfen/gpui-benchkit/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/mhfen/gpui-benchkit/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/mhfen/gpui-benchkit/releases/tag/v0.1.0
