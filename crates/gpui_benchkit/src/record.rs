@@ -62,9 +62,7 @@ pub fn target_dir() -> io::Result<PathBuf> {
         )
     })?;
     let start = PathBuf::from(manifest);
-    start
-        .ancestors()
-        .find(|dir| dir.join("Cargo.lock").is_file())
+    lock_dir(&start)
         .map(|dir| dir.join("target"))
         .ok_or_else(|| {
             io::Error::new(
@@ -74,7 +72,21 @@ pub fn target_dir() -> io::Result<PathBuf> {
         })
 }
 
-/// Side-file schema; `report` refuses any other.
+/// Nearest ancestor of `start` (inclusive) holding a `Cargo.lock`, as cargo resolves it.
+fn lock_dir(start: &Path) -> Option<&Path> {
+    start
+        .ancestors()
+        .find(|dir| dir.join("Cargo.lock").is_file())
+}
+
+/// Canonical workspace root of the running bench, from its runtime `CARGO_MANIFEST_DIR`
+/// (the compile-time value would be this crate's). `None` when it cannot be resolved.
+fn workspace_root() -> Option<PathBuf> {
+    let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR")?);
+    lock_dir(&manifest)?.canonicalize().ok()
+}
+
+/// Side-file schema; `report` refuses any other. Additive keys (`workspace`) do not bump it.
 pub const SIDE_SCHEMA: i128 = 3;
 
 /// `BENCH_MEASUREMENT` unit that gpui's primary metric is analyzed in; only wall time is reportable.
@@ -309,9 +321,11 @@ fn to_json(rec: &ScenarioRecord, failed: Option<&(String, String)>) -> Json {
             ("ok".into(), c.ok().map_or(Json::Null, Json::Bool)),
         ]),
     };
+    let workspace = workspace_root().map_or(Json::Null, |w| Json::Str(w.to_string_lossy().into()));
     let mut fields = vec![
         ("schema".into(), Json::Int(SIDE_SCHEMA)),
         ("run_id".into(), Json::Str(run_id().to_string())),
+        ("workspace".into(), workspace),
         ("measurement".into(), Json::Str(measurement())),
         ("group".into(), Json::Str(rec.group.clone())),
         ("scenario".into(), Json::Str(rec.scenario.clone())),
@@ -607,6 +621,31 @@ mod tests {
         let text = fs::read_to_string(dir.join("benchkit/g/concurrent.json")).unwrap();
         assert!(text.contains("\"frames\":160"), "{text}");
         assert!(text.contains("\"invocations\":80"), "{text}");
+    }
+
+    #[test]
+    fn side_file_records_workspace_root() {
+        let dir = temp("workspace-key");
+        let path = record_in(&dir, rec("g", "ws", 1)).unwrap();
+        let text = fs::read_to_string(path).unwrap();
+        let root = workspace_root().expect("tests run under cargo");
+        assert!(root.join("Cargo.lock").is_file());
+        let mut expected = String::new();
+        Json::Str(root.to_string_lossy().into()).write(&mut expected);
+        assert!(
+            text.contains(&format!("\"workspace\":{expected}")),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn lock_dir_finds_nearest_lock_above_start() {
+        let root = temp("lock-dir");
+        let nested = root.join("a/b");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(root.join("Cargo.lock"), "").unwrap();
+        assert_eq!(lock_dir(&nested), Some(root.as_path()));
+        assert_eq!(lock_dir(&root), Some(root.as_path()));
     }
 
     #[test]

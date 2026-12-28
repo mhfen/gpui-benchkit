@@ -9,11 +9,13 @@ mod stderr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: gpui-benchkit report [--target DIR] [--log FILE] [--out FILE] [--allow-mixed] [--no-git]
+const USAGE: &str = "usage: gpui-benchkit report [--target DIR] [--lockfile PATH] [--log FILE] [--out FILE] [--allow-mixed] [--no-git]
                               [--scaling-factor F=1.5]
        gpui-benchkit compare BASE NEW [--threshold PCT=5] [--noise-floor-ms MS=0.05] [--gpu] [--force]
        gpui-benchkit doctor [--manifest-path P] [--json] [--verbose]
 
+  --lockfile     Cargo.lock to read gpui's revision from; default the nearest one above the current
+                 directory. Only side files written for that lockfile's workspace are reported
   --allow-mixed  accept side files from different runs; per-scenario staleness is still
                  checked, but old criterion data newer than its own side file is reported as is
   --scaling-factor  flag a scaling series (ScenarioSpec::scaling) as superlinear when its last
@@ -38,6 +40,7 @@ fn parse_report_args(
         };
         match arg.as_str() {
             "--target" => opts.target = value("--target")?,
+            "--lockfile" => opts.lockfile = Some(value("--lockfile")?),
             "--log" => opts.log = Some(value("--log")?),
             "--out" => opts.out = Some(value("--out")?),
             "--allow-mixed" => opts.allow_mixed = true,

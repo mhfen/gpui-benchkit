@@ -26,7 +26,7 @@ The bench writes per-scenario side files to `target/benchkit/`; `report` merges 
 cargo install gpui_benchkit_cli
 ```
 
-This installs the `gpui-benchkit` binary. Run `report`, `compare` and `doctor` from your app's workspace root, where `target/` and `Cargo.lock` live.
+This installs the `gpui-benchkit` binary. Run `report`, `compare` and `doctor` from your app's workspace root, where `target/` and `Cargo.lock` live. With a shared or relocated `CARGO_TARGET_DIR`, run from inside the workspace (or pass `--lockfile PATH`) and give `--target` the dir holding `benchkit/` and `criterion/`. Side files written for other workspaces are skipped; ones from before the `workspace` key are accepted.
 
 ## Adding it to your app
 
@@ -118,7 +118,7 @@ To see how cost grows with entity count, tag each scenario with `.scaling("canva
 
 | Command | Purpose |
 | --- | --- |
-| `report [--target DIR] [--log FILE] [--out FILE] [--allow-mixed] [--no-git] [--scaling-factor F]` | Merge criterion, side files and the gpui stderr log into `results.json`. Refuses failed, mixed-run or stale scenarios, unproven declared cadences or budgets, over-budget scenarios (exit 1, results still written), side files of another schema, and `BENCH_MEASUREMENT` other than wall time. `--log` is needed for GPU time and allocations and must be the log of the same run (`bench_view` prints a run marker that `report` checks). Only blocks for reported scenarios are parsed, so a full log with other benches is fine. |
+| `report [--target DIR] [--lockfile PATH] [--log FILE] [--out FILE] [--allow-mixed] [--no-git] [--scaling-factor F]` | Merge criterion, side files and the gpui stderr log into `results.json`. gpui's revision comes from `--lockfile`, else the nearest `Cargo.lock` above the current directory (no fallback to the target's parent), and only side files written for that lockfile's workspace are reported; the rest are counted in one stderr line. Refuses failed, mixed-run or stale scenarios, unproven declared cadences or budgets, over-budget scenarios (exit 1, results still written), side files of another schema, and `BENCH_MEASUREMENT` other than wall time. `--log` is needed for GPU time and allocations and must be the log of the same run (`bench_view` prints a run marker that `report` checks). Only blocks for reported scenarios are parsed, so a full log with other benches is fine. |
 | `compare BASE NEW [--threshold PCT=5] [--noise-floor-ms MS=0.05] [--gpu] [--force]` | Gate CPU (excluded time removed) and allocations. Exit 0 no regression, 1 regression, 2 refused or invalid input. |
 | `doctor [--manifest-path P] [--json] [--verbose]` | Check the font source (error on macOS) and gpui features that fail silently. Exit 0 ok or warnings, 1 error, 2 cargo failed. |
 

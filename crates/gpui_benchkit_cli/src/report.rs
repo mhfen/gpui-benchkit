@@ -13,6 +13,8 @@ use crate::stderr::{self, StderrStats};
 #[derive(Debug, Clone)]
 pub struct Options {
     pub target: PathBuf,
+    /// Explicit `Cargo.lock`; else the nearest one above the current directory.
+    pub lockfile: Option<PathBuf>,
     pub log: Option<PathBuf>,
     pub out: Option<PathBuf>,
     pub allow_mixed: bool,
@@ -25,6 +27,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             target: PathBuf::new(),
+            lockfile: None,
             log: None,
             out: None,
             allow_mixed: false,
@@ -94,6 +97,8 @@ struct Side {
     group: String,
     name: String,
     run_id: String,
+    /// Workspace root the bench ran in; absent in side files from before the key existed.
+    workspace: Option<PathBuf>,
     measurement: String,
     cadence: Option<DeclaredCadence>,
     cadence_raw: Value,
@@ -220,6 +225,12 @@ fn read_side(path: &Path) -> Result<Side, String> {
         group: str_field("group")?,
         name: str_field("scenario")?,
         run_id: str_field("run_id")?,
+        workspace: match v.get("workspace") {
+            None | Some(Value::Null) => None,
+            Some(w) => Some(PathBuf::from(w.as_str().ok_or_else(|| {
+                format!("{}: `workspace` must be a string", path.display())
+            })?)),
+        },
         measurement: str_field("measurement")?,
         cadence,
         cadence_raw: v.get("cadence").cloned().unwrap_or(Value::Null),
@@ -284,15 +295,31 @@ fn is_stale(run_id: &str, criterion_modified: SystemTime) -> Result<bool, String
     Ok(run_ns > modified_ns)
 }
 
+/// `--lockfile`, else the nearest `Cargo.lock` at or above `cwd`, as cargo resolves it.
+fn resolve_lockfile(explicit: Option<&Path>, cwd: &Path) -> Result<PathBuf, String> {
+    if let Some(path) = explicit {
+        return Ok(path.to_path_buf());
+    }
+    cwd.ancestors()
+        .map(|dir| dir.join("Cargo.lock"))
+        .find(|lock| lock.is_file())
+        .ok_or_else(|| {
+            format!(
+                "no Cargo.lock found in {} or any parent; run from your workspace or pass --lockfile PATH",
+                cwd.display()
+            )
+        })
+}
+
 pub fn build(opts: &Options) -> Result<Outcome, String> {
-    let workspace = opts
-        .target
+    let cwd = std::env::current_dir().map_err(|e| format!("current directory: {e}"))?;
+    let lock_path = resolve_lockfile(opts.lockfile.as_deref(), &cwd)?
         .canonicalize()
-        .map_err(|e| format!("target dir {}: {e}", opts.target.display()))?
+        .map_err(|e| format!("lockfile: {e}"))?;
+    let workspace = lock_path
         .parent()
         .map(Path::to_path_buf)
-        .ok_or("target dir has no parent")?;
-    let lock_path = workspace.join("Cargo.lock");
+        .ok_or("lockfile has no parent")?;
     let lock = fs::read_to_string(&lock_path)
         .map_err(|e| format!("reading {}: {e}", lock_path.display()))?;
     let gpui_rev = results::gpui_rev(&lock)?;
@@ -302,14 +329,32 @@ pub fn build(opts: &Options) -> Result<Outcome, String> {
         json!(results::git_rev(&workspace)?)
     };
 
-    let sides = side_files(&opts.target)?
+    let all = side_files(&opts.target)?
         .iter()
         .map(|p| read_side(p))
         .collect::<Result<Vec<_>, _>>()?;
+    let total = all.len();
+    let sides: Vec<Side> = all
+        .into_iter()
+        .filter(|s| {
+            s.workspace
+                .as_ref()
+                .is_none_or(|w| w.canonicalize().as_ref().unwrap_or(w) == &workspace)
+        })
+        .collect();
+    let mut warnings = Vec::new();
+    if sides.len() < total {
+        warnings.push(format!(
+            "skipped {} of {total} side files written for other workspaces (this one: {})",
+            total - sides.len(),
+            workspace.display()
+        ));
+    }
     if sides.is_empty() {
         return Err(format!(
-            "no side files under {}/benchkit",
-            opts.target.display()
+            "no side files under {}/benchkit for workspace {}",
+            opts.target.display(),
+            workspace.display()
         ));
     }
 
@@ -324,7 +369,6 @@ pub fn build(opts: &Options) -> Result<Outcome, String> {
         ));
     }
 
-    let mut warnings = Vec::new();
     if run_ids.len() > 1 {
         for id in &run_ids {
             let names: Vec<String> = sides
@@ -628,6 +672,7 @@ mod tests {
     fn opts(root: &Path) -> Options {
         Options {
             target: root.join("target"),
+            lockfile: Some(root.join("Cargo.lock")),
             no_git: true,
             ..Options::default()
         }
@@ -641,6 +686,104 @@ mod tests {
             scenario,
             2e6,
         );
+    }
+
+    fn tag_workspace(root: &Path, scenario: &str, workspace: &Path) {
+        let path = root.join(format!("target/benchkit/Demo/{scenario}.json"));
+        let text = fs::read_to_string(&path).unwrap();
+        let key = format!("{{\"workspace\":{:?},", workspace.to_str().unwrap());
+        fs::write(&path, text.replacen('{', &key, 1)).unwrap();
+    }
+
+    #[test]
+    fn lockfile_is_found_from_nested_cwd() {
+        let root = workspace("lock-nested");
+        let nested = root.join("crates/app/src");
+        fs::create_dir_all(&nested).unwrap();
+        let found = resolve_lockfile(None, &nested).unwrap();
+        assert_eq!(found, root.join("Cargo.lock"));
+    }
+
+    #[test]
+    fn explicit_lockfile_overrides_cwd_search() {
+        let root = workspace("lock-explicit");
+        let other = temp("lock-other").join("Cargo.lock");
+        let found = resolve_lockfile(Some(&other), &root).unwrap();
+        assert_eq!(found, other);
+    }
+
+    #[test]
+    fn missing_lockfile_names_flag_and_search_dir() {
+        let bare = temp("lock-missing");
+        let err = resolve_lockfile(None, &bare).unwrap_err();
+        assert!(err.contains("--lockfile"), "{err}");
+        assert!(err.contains(bare.to_str().unwrap()), "{err}");
+    }
+
+    #[test]
+    fn relocated_target_reports_with_lockfile_elsewhere() {
+        let root = workspace("relocated");
+        side(&root, "a", "1", false);
+        crit(&root, "a");
+        let shared = temp("relocated-shared").join("target");
+        fs::rename(root.join("target"), &shared).unwrap();
+        let mut o = opts(&root);
+        o.target = shared;
+        let out = build(&o).unwrap();
+        assert_eq!(out.results["gpui_rev"], "abc123");
+        assert_eq!(out.results["scenarios"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn shared_target_reports_only_current_workspace() {
+        let mine = workspace("ws-mine");
+        let theirs = workspace("ws-theirs");
+        side(&mine, "mine", "1", false);
+        side(&mine, "theirs", "2", false);
+        crit(&mine, "mine");
+        crit(&mine, "theirs");
+        tag_workspace(&mine, "mine", &mine.canonicalize().unwrap());
+        tag_workspace(&mine, "theirs", &theirs.canonicalize().unwrap());
+
+        let out = build(&opts(&mine)).unwrap();
+        let names: Vec<_> = out.results["scenarios"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["mine"]);
+        assert!(
+            out.warnings
+                .iter()
+                .any(|w| w.starts_with("skipped 1 of 2 side files")),
+            "{:?}",
+            out.warnings
+        );
+        assert!(!out.warnings.iter().any(|w| w.contains("mixed")));
+    }
+
+    #[test]
+    fn side_files_of_no_matching_workspace_are_an_error() {
+        let mine = workspace("ws-none-mine");
+        let theirs = workspace("ws-none-theirs");
+        side(&mine, "x", "1", false);
+        tag_workspace(&mine, "x", &theirs.canonicalize().unwrap());
+        let err = build(&opts(&mine)).unwrap_err();
+        assert!(err.contains("no side files"), "{err}");
+    }
+
+    #[test]
+    fn legacy_side_file_without_workspace_is_accepted() {
+        let mine = workspace("ws-legacy");
+        let theirs = workspace("ws-legacy-other");
+        side(&mine, "legacy", "1", false);
+        side(&mine, "other", "1", false);
+        crit(&mine, "legacy");
+        tag_workspace(&mine, "other", &theirs.canonicalize().unwrap());
+        let out = build(&opts(&mine)).unwrap();
+        assert_eq!(out.results["scenarios"][0]["name"], "legacy");
+        assert_eq!(out.results["scenarios"].as_array().unwrap().len(), 1);
     }
 
     #[test]
