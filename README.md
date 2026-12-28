@@ -140,7 +140,7 @@ Upstream follow-ups that would remove the parsing and workarounds:
 
 ## Limitations
 
-- macOS is the tested platform; Linux CI builds and runs CPU-only tests.
+- macOS and Linux are both tested in CI. Linux runs the benches headless on software Vulkan (lavapipe); on Ubuntu install `mesa-vulkan-drivers` and a font package such as `fonts-dejavu-core`. No display server is needed.
 - Pinned to one gpui revision; see [COMPATIBILITY.md](COMPATIBILITY.md).
 - GPU time is only as good as gpui's bench report; it is not gated unless `compare --gpu`.
 - Headless harness: no input, no real vsync, no display scaling effects.
