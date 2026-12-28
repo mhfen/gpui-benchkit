@@ -26,7 +26,7 @@ The bench writes per-scenario side files to `target/benchkit/`; `report` merges 
 # from a local checkout
 cargo install --path crates/gpui_benchkit_cli
 # or straight from git, pinned to the rev your app depends on
-cargo install --git https://github.com/<owner>/gpui-benchkit --rev <same rev as your dev-dependency> gpui_benchkit_cli
+cargo install --git https://github.com/mhfen/gpui-benchkit --rev <same rev as your dev-dependency> gpui_benchkit_cli
 ```
 
 This installs the `gpui-benchkit` binary. Run `report`, `compare` and `doctor` from your app's workspace root, where `target/` and `Cargo.lock` live.
@@ -35,7 +35,7 @@ This installs the `gpui-benchkit` binary. Run `report`, `compare` and `doctor` f
 
 ```toml
 [dev-dependencies]
-gpui_benchkit = { git = "https://github.com/<owner>/gpui-benchkit", features = ["bench"] }
+gpui_benchkit = { git = "https://github.com/mhfen/gpui-benchkit", features = ["bench"] }
 gpui = { git = "https://github.com/zed-industries/gpui", rev = "<same rev as COMPATIBILITY.md>", features = ["bench-support"] }
 gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "<same rev>", features = ["font-kit"] }
 
