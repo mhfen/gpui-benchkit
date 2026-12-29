@@ -18,3 +18,4 @@ gpui_benchkit = { path = "../gpui_benchkit", version = "0.3.0", default-features
 
 [dev-dependencies]
 hdrhistogram = "7.6"
+gpui = { workspace = true, features = ["profiler", "test-support"] }

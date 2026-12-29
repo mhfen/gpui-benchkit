@@ -11,3 +11,8 @@ pub mod memory;
 pub mod model;
 
 pub use memory::{alloc_totals, rss_bytes, AllocTotals, CountingAlloc};
+
+/// The floating overlay window.
+pub mod window;
+
+pub use window::{is_open, toggle, ToggleFrameOverlay};

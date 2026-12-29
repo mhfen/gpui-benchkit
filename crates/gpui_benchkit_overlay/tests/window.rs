@@ -1,0 +1,130 @@
+use gpui::{
+    div, AnyWindowHandle, AppContext as _, Context, IntoElement, Render, Styled, TestAppContext,
+    Window,
+};
+use gpui_benchkit_overlay::{is_open, model::TICK, toggle, ToggleFrameOverlay};
+
+struct Root;
+
+impl Render for Root {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full()
+    }
+}
+
+fn app_window(cx: &mut TestAppContext) -> AnyWindowHandle {
+    *cx.add_window(|_, _| Root)
+}
+
+fn do_toggle(cx: &mut TestAppContext, w: AnyWindowHandle) {
+    cx.update(|cx| toggle(w, cx));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn toggle_opens_then_closes(cx: &mut TestAppContext) {
+    let w = app_window(cx);
+    do_toggle(cx, w);
+    assert!(cx.update(|cx| is_open(w, cx)));
+    assert_eq!(cx.windows().len(), 2);
+    do_toggle(cx, w);
+    assert!(!cx.update(|cx| is_open(w, cx)));
+    assert_eq!(cx.windows().len(), 1);
+}
+
+#[gpui::test]
+fn double_toggle_never_two_overlays(cx: &mut TestAppContext) {
+    let w = app_window(cx);
+    cx.update(|cx| {
+        toggle(w, cx);
+        toggle(w, cx);
+        toggle(w, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.windows().len() <= 2, "{}", cx.windows().len());
+    assert_eq!(cx.windows().len(), 2);
+    assert!(cx.update(|cx| is_open(w, cx)));
+}
+
+#[gpui::test]
+fn closes_with_app_window(cx: &mut TestAppContext) {
+    let w = app_window(cx);
+    do_toggle(cx, w);
+    cx.update_window(w, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    cx.executor().advance_clock(TICK * 2);
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 0);
+    assert!(!cx.update(|cx| is_open(w, cx)));
+}
+
+#[gpui::test]
+fn toggle_for_gone_window_is_noop(cx: &mut TestAppContext) {
+    let w = app_window(cx);
+    cx.update_window(w, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    do_toggle(cx, w);
+    assert_eq!(cx.windows().len(), 0);
+    assert!(!cx.update(|cx| is_open(w, cx)));
+}
+
+#[gpui::test]
+fn overlay_does_not_take_focus(cx: &mut TestAppContext) {
+    let w = app_window(cx);
+    cx.update_window(w, |_, window, _| window.activate_window())
+        .unwrap();
+    let before = cx.update(|cx| cx.active_window());
+    do_toggle(cx, w);
+    cx.executor().advance_clock(TICK);
+    assert_eq!(cx.update(|cx| cx.active_window()), before);
+    assert_eq!(before, Some(w));
+}
+
+#[gpui::test]
+fn idle_app_not_redrawn(cx: &mut TestAppContext) {
+    let w = app_window(cx);
+    cx.update_window(w, |_, window, _| window.refresh())
+        .unwrap();
+    cx.run_until_parked();
+    let count = |cx: &mut TestAppContext| {
+        cx.update_window(w, |_, window, _| {
+            window
+                .frame_duration_snapshot()
+                .draw_duration_histogram
+                .len()
+        })
+        .unwrap()
+    };
+    let before = count(cx);
+    assert!(before > 0, "test platform recorded no draws");
+    do_toggle(cx, w);
+    for _ in 0..8 {
+        cx.executor().advance_clock(TICK);
+        cx.run_until_parked();
+    }
+    assert_eq!(count(cx), before);
+}
+
+#[gpui::test]
+fn overlay_action_closes_it_and_toggle_reopens(cx: &mut TestAppContext) {
+    let w = app_window(cx);
+    do_toggle(cx, w);
+    let overlay = cx
+        .windows()
+        .into_iter()
+        .find(|h| *h != w)
+        .expect("overlay window");
+    cx.update_window(overlay, |_, window, _| window.refresh())
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(overlay, |_, window, cx| {
+        window.dispatch_action(Box::new(ToggleFrameOverlay), cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1);
+    do_toggle(cx, w);
+    assert_eq!(cx.windows().len(), 2);
+}
