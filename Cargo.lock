@@ -1791,7 +1791,7 @@ dependencies = [
 
 [[package]]
 name = "gpui_benchkit"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "gpui",
  "gpui_platform",
@@ -1799,14 +1799,14 @@ dependencies = [
 
 [[package]]
 name = "gpui_benchkit_cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "gpui_benchkit_overlay"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "gpui",
  "gpui_benchkit",

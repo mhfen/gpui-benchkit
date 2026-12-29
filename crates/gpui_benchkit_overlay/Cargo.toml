@@ -17,7 +17,7 @@ test-support = []
 
 [dependencies]
 gpui = { workspace = true, features = ["profiler"] }
-gpui_benchkit = { path = "../gpui_benchkit", version = "0.3.0", default-features = false, features = ["scene"], optional = true }
+gpui_benchkit = { path = "../gpui_benchkit", version = "0.4.0", default-features = false, features = ["scene"], optional = true }
 
 [dev-dependencies]
 hdrhistogram = "7.6"

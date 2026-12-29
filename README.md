@@ -61,7 +61,7 @@ The rounded quads cost about 5× the plain ones for the same 2,000 entities: gpu
 
 ```toml
 [dev-dependencies]
-gpui_benchkit = { version = "0.3", features = ["bench"] }
+gpui_benchkit = { version = "0.4", features = ["bench"] }
 gpui = { version = "0.3", features = ["bench-support"] }
 gpui_platform = { version = "0.3", features = ["font-kit"] }
 
@@ -165,7 +165,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.base.sha }}
-      - run: cargo install --locked gpui_benchkit_cli --version =0.3.0
+      - run: cargo install --locked gpui_benchkit_cli --version =0.4.0
       - name: Bench base
         run: |
           mkdir -p target && cargo bench -p my_app --features bench --bench frame 2>&1 | tee target/bench.log
@@ -178,7 +178,7 @@ jobs:
         run: |
           cargo bench -p my_app --features bench --bench frame 2>&1 | tee target/bench.log
           gpui-benchkit report --log target/bench.log --out "$RUNNER_TEMP/new.json"
-      - uses: mhfen/gpui-benchkit@v0.3.0
+      - uses: mhfen/gpui-benchkit@v0.4.0
         with:
           base: ${{ runner.temp }}/base.json
           new: ${{ runner.temp }}/new.json
@@ -212,7 +212,7 @@ CARGO_TARGET_DIR="$(mktemp -d)" samply record <exe> --bench --profile-time 10 'G
 dev-overlay = ["dep:gpui_benchkit_overlay"]
 
 [dependencies]
-gpui_benchkit_overlay = { version = "0.3", optional = true }
+gpui_benchkit_overlay = { version = "0.4", optional = true }
 ```
 
 ```rust

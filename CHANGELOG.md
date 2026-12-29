@@ -4,16 +4,14 @@ All notable changes are documented here. Format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-29
+
 ### Added
 
-- `gpui_benchkit_overlay` crate: a dev-only floating window showing a GPUI app's live FPS, frame-time split, scene counts and memory. The app window never redraws for it.
+- `gpui_benchkit_overlay` crate: a dev-only floating window showing a GPUI app's live FPS, frame-time split, scene counts and memory. The app window never redraws for it, and the overlay says so when the app window is inactive (gpui throttles it, by default to 30 Hz).
 - `scene` feature: `SceneStats` and batch checks without the headless platform.
 - `report` records `machine.gpu` (`name`, `driver`), queried from the OS; `null` with a stderr note when undetected. `compare` refuses a GPU mismatch (`--force` overrides) and only notes when either side lacks it.
 - `doctor` Linux checks: missing Vulkan ICD or loader (warn: gpui falls back to OpenGL), and gpui_platform `x11`/`wayland` features that do not match the session or lack their system libraries (warn). Skipped on other hosts.
-
-### Fixed
-
-- `gpui_benchkit_overlay` reports `app inactive` instead of `FPS 0 idle` when the app window is inactive (clicking the overlay). gpui throttles an inactive window, by default to 30 Hz (`WindowOptions::inactive_frame_interval`), and stops recording intervals. The RSS trend now shows only after 10 s of history.
 
 ### Changed
 
@@ -70,7 +68,8 @@ First release.
 - `gpui-benchkit compare`: exits 1 on regression.
 - `gpui-benchkit doctor`: catches the missing `font-kit` trap (blank text, passing tests).
 
-[Unreleased]: https://github.com/mhfen/gpui-benchkit/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/mhfen/gpui-benchkit/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/mhfen/gpui-benchkit/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/mhfen/gpui-benchkit/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/mhfen/gpui-benchkit/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/mhfen/gpui-benchkit/releases/tag/v0.1.0

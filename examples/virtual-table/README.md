@@ -9,7 +9,7 @@ A virtualized table (`uniform_list`, live-updating rows) benched end to end with
 gpui = "0.3"
 
 [dev-dependencies]
-gpui_benchkit = { version = "0.3", features = ["bench"] }
+gpui_benchkit = { version = "0.4", features = ["bench"] }
 gpui_platform = { version = "0.3", features = ["font-kit"] }
 
 [[bench]]

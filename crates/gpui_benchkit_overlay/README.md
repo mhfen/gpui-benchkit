@@ -11,9 +11,9 @@ The overlay is a separate small window. It reads the app window's profiler snaps
 dev-overlay = ["dep:gpui_benchkit_overlay"]
 
 [dependencies]
-gpui_benchkit_overlay = { version = "0.3", optional = true }
+gpui_benchkit_overlay = { version = "0.4", optional = true }
 # With scene counts (see "Scene counts" below):
-# gpui_benchkit_overlay = { version = "0.3", optional = true, features = ["scene"] }
+# gpui_benchkit_overlay = { version = "0.4", optional = true, features = ["scene"] }
 ```
 
 Install the counting allocator to get allocation rows (a library can't declare a global allocator, so the app does):

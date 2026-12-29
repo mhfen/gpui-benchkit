@@ -19,7 +19,7 @@ inputs:
     default: ""
   cli-version:
     description: gpui_benchkit_cli version to install from crates.io. Keep it equal to the action's tag.
-    default: "0.3.0"
+    default: "0.4.0"
   cli-git-ref:
     description: Install the CLI from this branch, tag or commit sha of mhfen/gpui-benchkit instead of crates.io. For testing unreleased changes.
     default: ""
