@@ -8,7 +8,7 @@ gpui-benchkit measures how fast a [GPUI](https://github.com/zed-industries/gpui)
 - **`gpui-benchkit`**, the CLI (crate `gpui_benchkit_cli`), merges bench output into one `results.json`, compares two results for regressions and diagnoses setup traps. A GitHub Action runs the comparison on each PR and posts it as a comment.
 - **`gpui_benchkit_overlay`** opens a small floating window beside a running app in dev builds. The window shows live FPS, frame-time split, scene counts and memory. It redraws only itself, so the app window never redraws for it.
 
-The kit needs gpui 0.3 from crates.io and Rust 1.100 or later; [COMPATIBILITY.md](COMPATIBILITY.md) lists tested versions. For a complete app to copy, see [examples/virtual-table](examples/virtual-table). [skills/gpui-benchkit/SKILL.md](skills/gpui-benchkit/SKILL.md) teaches Claude Code the same workflow.
+The kit needs gpui 0.3 from crates.io and Rust 1.100 or later; [COMPATIBILITY.md](COMPATIBILITY.md) lists tested versions. For a complete app to copy, see [examples/virtual-table](examples/virtual-table). [skills/gpui-benchkit/SKILL.md](skills/gpui-benchkit/SKILL.md) teaches an agent the same workflow.
 
 ## Quickstart (demo bench)
 
