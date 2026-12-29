@@ -16,7 +16,7 @@ A scenario's `ScenarioSpec` group must equal `#[gpui::bench(group = ..)]`, and i
 
 ## Cadence
 
-`.cadence(interval_s, tolerance)` declares how often the app's update tick should advance. Feed the tick from the frame closure with `frame.tick(app.update_tick())`. The first measured tick is a baseline, and the verdict needs `ceil(1 / tolerance)` push intervals. A declared cadence that fails in one invocation panics. `report` refuses a cadence whose merged total is unproven or that the frame closure never fed.
+`.cadence(expected_per_frame, tolerance)` declares how many times per frame the app's update tick should advance. `bench_view` runs a 60 Hz virtual clock by default, so an app that updates every `interval_s` seconds declares `1.0 / (60.0 * interval_s)`, e.g. `10.0 / 60.0` for 10 Hz. Feed the tick from the frame closure with `frame.tick(app.update_tick())`. The first measured tick is a baseline, and the verdict needs `ceil(1 / tolerance)` push intervals. A declared cadence that fails in one invocation panics. `report` refuses a cadence whose merged total is unproven or that the frame closure never fed.
 
 ## Inputs
 
@@ -34,7 +34,7 @@ A scenario's `ScenarioSpec` group must equal `#[gpui::bench(group = ..)]`, and i
 
 ## Scaling
 
-`.scaling(series, entities)` (`entities > 0`) puts a scenario on a curve with the other scenarios of its group and series. `report` sorts the points by entities and prints the marginal ms per 1k entities of `cpu_excl_mean_ms` for each segment. With three or more points, `report` warns that the series is superlinear when the last slope exceeds the first by `--scaling-factor` (default 1.5), as long as the first slope is positive. The warning leaves the exit code unchanged. `results.json` gets a `scaling` array (`series`, `points`, `slopes_ms_per_1k`, `superlinear`, `factor`). Two scenarios with the same entities in one series are an error.
+`.scaling(series, entities)` (`entities > 0`) puts a scenario on a curve with the other scenarios of its group and series. `report` sorts the points by entities and prints the marginal ms per 1k entities of `cpu_excl_mean_ms` for each segment. With three or more points, `report` warns that the series is superlinear when the last slope exceeds the first by `--scaling-factor` (default 1.5), as long as the first slope is positive. With two points `report` never warns. The warning leaves the exit code unchanged. `results.json` gets a `scaling` array (`series`, `points`, `slopes_ms_per_1k`, `superlinear`, `factor`). Two scenarios with the same entities in one series are an error.
 
 ## report
 
@@ -47,7 +47,8 @@ report [--target DIR] [--lockfile PATH] [--log FILE] [--out FILE] [--allow-mixed
 - gpui's revision comes from `--lockfile`, else the nearest `Cargo.lock` above the current directory.
 - `--target` defaults to `$CARGO_TARGET_DIR`, else `<workspace>/target`. `report` skips side files written for another workspace and counts them in one stderr line. Side files from before the `workspace` key are accepted.
 - `--log` must be the log of the same run: `bench_view` prints a run marker that `report` checks. GPU time and allocations need it. `report` parses only the blocks of the scenarios it reports, so a log with other benches is fine.
-- `report` refuses failed, mixed-run or stale scenarios, unproven cadences or budgets, side files of another schema, and a `BENCH_MEASUREMENT` other than wall time. `--allow-mixed` accepts side files from different runs.
+- `report` refuses failed or mixed-run scenarios, unproven cadences or budgets, side files of another schema, and a `BENCH_MEASUREMENT` other than wall time. `--allow-mixed` accepts side files from different runs.
+- `report` skips a scenario whose criterion data is older than its run: it warns, lists the scenario under `skipped` in `results.json`, and can still exit 0. Check `skipped` before trusting a report as complete.
 
 ## compare
 
@@ -55,7 +56,9 @@ report [--target DIR] [--lockfile PATH] [--log FILE] [--out FILE] [--allow-mixed
 compare BASE NEW [--threshold PCT=5] [--noise-floor-ms MS=0.05] [--gpu] [--force] [--markdown]
 ```
 
-`compare` gates CPU time (with excluded time removed), allocations, `bytes_per_frame`, batches and input latency. GPU time is gated only with `--gpu`. Allocations, bytes and batches ignore the ms noise floor. A metric absent from both files is skipped. A metric present in only one file is an error, so rerun the baseline after an upgrade that adds a metric.
+`compare` always gates `cpu_excl_mean_ms` (CPU time with excluded work removed) and `allocs_per_frame`, and gates `gpu_mean_ms` with `--gpu`. Both files need the gated metrics, so run `report` with `--log`: allocations and GPU time come from the log. Allocations, bytes and batches ignore the ms noise floor.
+
+The optional metrics are `bytes_per_frame`, `batches` and the input latencies. `compare` skips an optional metric absent from both files. A metric present in only one file is an error, so rerun the baseline after an upgrade that adds a metric.
 
 `compare` refuses files from different machines, GPUs or gpui revisions; `--force` overrides. Exit codes: 0 no regression, 1 regression, 2 refused or invalid input. `--markdown` prints a GitHub-flavored table with a one-line verdict. Refusals and invalid options print as a markdown note and still exit 2.
 

@@ -2,7 +2,7 @@
 
 [![crates.io](https://img.shields.io/crates/v/gpui_benchkit.svg)](https://crates.io/crates/gpui_benchkit) [![docs.rs](https://docs.rs/gpui_benchkit/badge.svg)](https://docs.rs/gpui_benchkit) [![CI](https://github.com/mhfen/gpui-benchkit/actions/workflows/ci.yml/badge.svg)](https://github.com/mhfen/gpui-benchkit/actions/workflows/ci.yml)
 
-gpui-benchkit benchmarks [GPUI](https://github.com/zed-industries/gpui) apps and proves each number came from a scenario that ran. Each scenario checks the rendered scene before and after measurement. A scenario that fails a check panics and writes no numbers, so a blank window or a skipped update can't pass as a fast frame.
+gpui-benchkit benchmarks [GPUI](https://github.com/zed-industries/gpui) apps and proves each number came from a scenario that ran. Each scenario checks the rendered scene before and after measurement. A scenario that fails a check panics and writes no numbers, so a blank window can't pass as a fast frame. To catch an app that stops updating, declare its update cadence ([below](#declare-what-a-scenario-must-prove)).
 
 The kit is a library for your benches (`gpui_benchkit`, [docs.rs](https://docs.rs/gpui_benchkit)) and a CLI (`gpui-benchkit`) that reports and compares results. It needs gpui 0.3 from crates.io and Rust 1.100 or later; [COMPATIBILITY.md](COMPATIBILITY.md) lists tested versions. For a complete app to copy, see [examples/virtual-table](examples/virtual-table). [skills/gpui-benchkit/SKILL.md](skills/gpui-benchkit/SKILL.md) teaches Claude Code the same workflow.
 
@@ -15,7 +15,13 @@ cargo bench -p gpui_benchkit --features bench --bench demo 2>&1 | tee target/ben
 cargo run -p gpui_benchkit_cli -- report --log target/bench.log
 ```
 
-`report` writes `target/benchkit/results.json`. Keep it as a baseline, then run `compare baseline.json target/benchkit/results.json` after each change.
+`report` writes `target/benchkit/results.json` and overwrites it on each run. To compare a change, copy the file first:
+
+```sh
+cp target/benchkit/results.json baseline.json
+# change code, then rerun the bench and report
+cargo run -p gpui_benchkit_cli -- compare baseline.json target/benchkit/results.json
+```
 
 ## Add it to your app
 
@@ -87,10 +93,10 @@ Each `ScenarioSpec` builder adds a claim that `report` checks:
 
 | Builder | `report` checks that |
 | --- | --- |
-| `.cadence(interval_s, tolerance)` | the app's update tick, fed with `frame.tick(..)`, advanced at the declared interval |
+| `.cadence(expected_per_frame, tolerance)` | the app's update tick, fed with `frame.tick(..)`, advanced `expected_per_frame` times per frame. Frames are 1/60 s of virtual time, so a 10 Hz app declares `10.0 / 60.0` |
 | `.budget_ms(16.7)` | the p95 frame time stays within budget; otherwise `report` exits 1 |
-| `.inputs(min_response)` | input queued with `frame.input(input::click(p))` made the window redraw; `report` adds input-to-frame latency |
-| `.scaling(series, entities)` | cost per 1k entities stays flat across a series; superlinear growth gets a warning |
+| `.inputs(min_response)` | input queued with `frame.input_all(input::click(p))` made the window redraw; `report` adds input-to-frame latency |
+| `.scaling(series, entities)` | cost per 1k entities doesn't climb across a series. With three or more points, `report` warns when the last segment costs over 1.5× the first; with two points it never warns |
 
 Inside `validate`, `check::batches_at_most(v.stats, max)` bounds draw batches, which are what hurt integrated GPUs. `check::quads_per_entity` catches primitives that gpui splits. To keep setup work out of CPU time, wrap it in `frame.exclude.time(|| ..)`.
 
