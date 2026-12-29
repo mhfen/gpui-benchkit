@@ -141,6 +141,7 @@ fn check_key(group: &str, scenario: &str) -> io::Result<()> {
 }
 
 /// Merges `rec` into the process-wide record and writes its side file under the cargo target directory.
+#[cfg(feature = "bench")]
 pub(crate) fn record(rec: ScenarioRecord) -> io::Result<PathBuf> {
     record_in(&target_dir()?, rec)
 }
@@ -148,6 +149,7 @@ pub(crate) fn record(rec: ScenarioRecord) -> io::Result<PathBuf> {
 /// Failure markers per scenario; always locked after `ACCUMULATED`.
 static FAILED: Mutex<BTreeMap<Key, (String, String)>> = Mutex::new(BTreeMap::new());
 
+#[cfg(any(test, feature = "bench"))]
 fn blank(rec: &ScenarioRecord) -> ScenarioRecord {
     ScenarioRecord {
         invocations: 0,
@@ -163,6 +165,7 @@ fn blank(rec: &ScenarioRecord) -> ScenarioRecord {
 }
 
 /// Like [`record`], writing under `target` instead.
+#[cfg(any(test, feature = "bench"))]
 pub(crate) fn record_in(target: &Path, rec: ScenarioRecord) -> io::Result<PathBuf> {
     check_key(&rec.group, &rec.scenario)?;
     // The lock is held through the write so snapshots reach disk in merge order.
@@ -230,6 +233,7 @@ fn write_side(
     Ok(path)
 }
 
+#[cfg(any(test, feature = "bench"))]
 fn merge_into(acc: &mut ScenarioRecord, rec: &ScenarioRecord) {
     acc.frames += rec.frames;
     acc.excluded_ns += rec.excluded_ns;
