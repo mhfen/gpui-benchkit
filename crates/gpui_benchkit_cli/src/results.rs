@@ -149,14 +149,16 @@ struct VkDevice {
     cpu: bool,
     name: Option<String>,
     driver: Option<String>,
+    version: Option<String>,
     info: Option<String>,
 }
 
 impl VkDevice {
     fn into_gpu(self) -> Option<(bool, Gpu)> {
-        let driver = [self.driver, self.info]
+        let driver = [self.driver, self.version, self.info]
             .into_iter()
             .flatten()
+            .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
             .join(" ");
         Some((
@@ -170,7 +172,7 @@ impl VkDevice {
 }
 
 /// First non-CPU device of `vulkaninfo --summary`, else the first device (lavapipe).
-fn parse_vulkaninfo(text: &str) -> Result<Gpu, String> {
+pub(crate) fn parse_vulkaninfo(text: &str) -> Result<Gpu, String> {
     let mut devices = Vec::new();
     let mut current = VkDevice::default();
     for line in text.lines().map(str::trim) {
@@ -186,6 +188,7 @@ fn parse_vulkaninfo(text: &str) -> Result<Gpu, String> {
             "deviceType" => current.cpu = value.ends_with("_CPU"),
             "deviceName" => current.name = Some(value),
             "driverName" => current.driver = Some(value),
+            "driverVersion" => current.version = Some(value),
             "driverInfo" => current.info = Some(value),
             _ => {}
         }
@@ -198,7 +201,7 @@ fn parse_vulkaninfo(text: &str) -> Result<Gpu, String> {
     Ok(devices.swap_remove(index).1)
 }
 
-/// Without vulkaninfo only PCI ids and the kernel driver are known.
+/// Without vulkaninfo only PCI ids and the kernel driver are known; the first card with readable ids wins.
 fn drm_gpu(root: &Path) -> Result<Gpu, String> {
     let mut cards: Vec<_> = std::fs::read_dir(root)
         .map_err(|e| format!("{}: {e}", root.display()))?
@@ -211,20 +214,34 @@ fn drm_gpu(root: &Path) -> Result<Gpu, String> {
         .map(|e| e.path().join("device"))
         .collect();
     cards.sort();
-    let card = cards.first().ok_or("no DRM card")?;
-    let read = |f: &str| {
-        std::fs::read_to_string(card.join(f))
-            .map(|s| s.trim().trim_start_matches("0x").to_string())
-            .map_err(|e| format!("{}: {e}", card.join(f).display()))
-    };
-    let driver = std::fs::read_link(card.join("driver"))
-        .ok()
-        .and_then(|l| l.file_name().map(|n| n.to_string_lossy().into_owned()))
-        .unwrap_or_else(|| "unknown".into());
-    Ok(Gpu {
-        name: format!("pci {}:{}", read("vendor")?, read("device")?),
-        driver,
-    })
+    if cards.is_empty() {
+        return Err("no DRM card".into());
+    }
+    let mut skipped = Vec::new();
+    for card in &cards {
+        let read = |f: &str| {
+            std::fs::read_to_string(card.join(f))
+                .map(|s| s.trim().trim_start_matches("0x").to_string())
+                .ok()
+                .filter(|s| !s.is_empty())
+        };
+        let (Some(vendor), Some(device)) = (read("vendor"), read("device")) else {
+            skipped.push(card.display().to_string());
+            continue;
+        };
+        let driver = std::fs::read_link(card.join("driver"))
+            .ok()
+            .and_then(|l| l.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| "unknown".into());
+        return Ok(Gpu {
+            name: format!("pci {vendor}:{device}"),
+            driver,
+        });
+    }
+    Err(format!(
+        "no DRM card with readable PCI ids ({})",
+        skipped.join(", ")
+    ))
 }
 
 #[cfg(test)]
@@ -293,7 +310,10 @@ mod tests {
     fn vulkaninfo_lavapipe() {
         let gpu = parse_vulkaninfo(VULKANINFO_LAVAPIPE).unwrap();
         assert_eq!(gpu.name, "llvmpipe (LLVM 17.0.6, 256 bits)");
-        assert_eq!(gpu.driver, "llvmpipe Mesa 24.0.9-0ubuntu0.1 (LLVM 17.0.6)");
+        assert_eq!(
+            gpu.driver,
+            "llvmpipe 24.0.9 Mesa 24.0.9-0ubuntu0.1 (LLVM 17.0.6)"
+        );
     }
 
     #[test]
@@ -303,6 +323,36 @@ mod tests {
         let gpu = parse_vulkaninfo(&text).unwrap();
         assert_eq!(gpu.name, "Intel(R) Iris(R) Xe Graphics (TGL GT2)");
         assert_eq!(gpu.driver, "Intel open-source Mesa driver Mesa 23.2.1");
+    }
+
+    #[test]
+    fn vulkaninfo_driver_version_distinguishes_otherwise_equal_gpus() {
+        let summary = |version: &str| {
+            format!("GPU0:\n\tdriverVersion = {version}\n\tdeviceType = PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU\n\tdeviceName = Intel(R) Graphics\n\tdriverName = Intel\n\tdriverInfo =\n")
+        };
+        let (a, b) = (
+            parse_vulkaninfo(&summary("23.2.1")).unwrap(),
+            parse_vulkaninfo(&summary("24.0.0")).unwrap(),
+        );
+        assert_eq!(a.driver, "Intel 23.2.1");
+        assert_ne!(a, b);
+        assert!(!a.driver.ends_with(' '));
+    }
+
+    #[test]
+    fn drm_skips_card_without_ids_and_picks_the_next() {
+        let root = std::env::temp_dir().join(format!("benchkit-drm-skip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("card0/device")).unwrap();
+        let dev = root.join("card1/device");
+        std::fs::create_dir_all(&dev).unwrap();
+        std::fs::write(dev.join("vendor"), "0x8086\n").unwrap();
+        std::fs::write(dev.join("device"), "0x9a49\n").unwrap();
+        assert_eq!(drm_gpu(&root).unwrap().name, "pci 8086:9a49");
+        std::fs::remove_dir_all(root.join("card1")).unwrap();
+        let err = drm_gpu(&root).unwrap_err();
+        assert!(err.contains("card0"), "{err}");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

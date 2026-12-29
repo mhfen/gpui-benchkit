@@ -745,6 +745,22 @@ mod tests {
     }
 
     #[test]
+    fn compare_refuses_vulkaninfo_driver_version_change() {
+        let summary = |version: &str| {
+            format!("GPU0:\n\tdriverVersion = {version}\n\tdeviceType = PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU\n\tdeviceName = Intel(R) Graphics\n\tdriverName = Intel\n\tdriverInfo =\n")
+        };
+        let gpu = |v: &str| {
+            crate::results::parse_vulkaninfo(&summary(v))
+                .unwrap()
+                .to_json()
+        };
+        let base = with_gpu(simple(10.0), gpu("23.2.1"));
+        let new = with_gpu(simple(10.0), gpu("24.0.0"));
+        let err = exec(&base, &new, |_| {}).unwrap_err();
+        assert!(err.contains("machine.gpu"), "{err}");
+    }
+
+    #[test]
     fn compare_refuses_gpui_rev_mismatch() {
         let mut other = simple(10.0);
         other["gpui_rev"] = json!("def");
