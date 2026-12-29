@@ -81,8 +81,8 @@ impl OverlayModel {
                 self.allocator_seen = true;
             }
             if let Some(base) = self.alloc_baseline {
-                if s.frame.presented > 0 {
-                    let n = s.frame.presented as f64;
+                if s.frame.frames() > 0 {
+                    let n = s.frame.frames() as f64;
                     let count = totals.count.saturating_sub(base.count) as f64;
                     let bytes = totals.bytes.saturating_sub(base.bytes) as f64;
                     self.alloc_per_frame = Some((count / n, bytes / n));
@@ -135,22 +135,36 @@ impl OverlayModel {
         let f = &latest.frame;
         let mut rows = Vec::new();
 
+        let (p50, p99, max) = match f.interval_ms {
+            Some(p) => (ms(Some(p.p50)), ms(Some(p.p99)), ms(Some(p.max))),
+            None => (ms(None), ms(None), ms(None)),
+        };
+        let head = match (f.fps, f.redraw_rate) {
+            _ if f.is_idle() => "FPS 0 idle".to_string(),
+            (Some(fps), _) => format!("FPS {fps:.0}"),
+            (None, Some(rate)) => format!("redraws {rate:.0}/s"),
+            (None, None) => "FPS —".to_string(),
+        };
         if f.is_idle() {
-            rows.push("FPS 0 idle".to_string());
+            rows.push(head);
         } else {
-            let (p50, p99, max) = match f.interval_ms {
-                Some(p) => (ms(Some(p.p50)), ms(Some(p.p99)), ms(Some(p.max))),
-                None => (ms(None), ms(None), ms(None)),
-            };
-            let fps = f.fps.map_or("—".to_string(), |v| format!("{v:.0}"));
-            rows.push(format!("FPS {fps}   p50 {p50}   p99 {p99}   max {max} ms"));
+            rows.push(format!("{head}   p50 {p50}   p99 {p99}   max {max} ms"));
         }
 
-        rows.push(format!(
-            "CPU draw {}   wait + GPU + present {}",
-            ms_unit(f.cpu_draw_ms),
-            ms_unit(f.after_draw_ms)
-        ));
+        rows.push(
+            match (f.after_draw_ms, f.cpu_draw_ms, f.dirty_to_present_ms) {
+                (None, None, None) | (Some(_), _, _) => format!(
+                    "CPU draw {}   wait + GPU + present {}",
+                    ms_unit(f.cpu_draw_ms),
+                    ms_unit(f.after_draw_ms)
+                ),
+                (None, cpu, d2p) => format!(
+                    "CPU draw {}   dirty-to-present {}",
+                    ms_unit(cpu),
+                    ms_unit(d2p)
+                ),
+            },
+        );
 
         if let Some(scene) = &latest.scene {
             rows.push(format!(
@@ -227,14 +241,17 @@ mod tests {
     fn tick(presented: u64) -> FrameTick {
         FrameTick {
             presented,
+            intervals: presented,
             elapsed: TICK,
-            fps: Some(presented as f64 * 4.0),
+            fps: (presented > 0).then(|| presented as f64 * 4.0),
+            redraw_rate: None,
             interval_ms: Some(Percentiles {
                 p50: 16.6,
                 p99: 24.1,
                 max: 31.0,
             }),
             cpu_draw_ms: Some(6.2),
+            dirty_to_present_ms: Some(16.9),
             after_draw_ms: Some(10.7),
         }
     }
@@ -296,10 +313,13 @@ mod tests {
         let mut m = OverlayModel::new();
         m.push(sample(FrameTick {
             presented: 0,
+            intervals: 0,
             elapsed: TICK,
-            fps: Some(0.0),
+            fps: None,
+            redraw_rate: None,
             interval_ms: None,
             cpu_draw_ms: None,
+            dirty_to_present_ms: None,
             after_draw_ms: None,
         }));
         let rows = m.rows();
@@ -316,6 +336,66 @@ mod tests {
         f.interval_ms = None;
         m.push(sample(f));
         assert_eq!(m.rows()[0], "FPS 8   p50 —   p99 —   max — ms");
+    }
+
+    #[test]
+    fn animation_without_dirty_to_present_shows_fps_and_percentiles() {
+        let mut m = OverlayModel::new();
+        let mut f = tick(0);
+        f.intervals = 15;
+        f.fps = Some(62.5);
+        f.cpu_draw_ms = None;
+        f.dirty_to_present_ms = None;
+        f.after_draw_ms = None;
+        m.push(sample(f));
+        assert_eq!(m.rows()[0], "FPS 62   p50 16.6   p99 24.1   max 31.0 ms");
+        assert_eq!(m.rows()[1], "CPU draw —   wait + GPU + present —");
+    }
+
+    #[test]
+    fn redraws_per_second_when_no_intervals() {
+        let mut m = OverlayModel::new();
+        let mut f = tick(3);
+        f.intervals = 0;
+        f.fps = None;
+        f.interval_ms = None;
+        f.redraw_rate = Some(3.0);
+        m.push(sample(f));
+        assert_eq!(m.rows()[0], "redraws 3/s   p50 —   p99 —   max — ms");
+    }
+
+    #[test]
+    fn unmatched_draw_and_present_counts_show_separate_means() {
+        let mut m = OverlayModel::new();
+        let mut f = tick(1);
+        f.cpu_draw_ms = Some(12.0);
+        f.dirty_to_present_ms = Some(10.0);
+        f.after_draw_ms = None;
+        m.push(sample(f));
+        assert_eq!(m.rows()[1], "CPU draw 12.0 ms   dirty-to-present 10.0 ms");
+    }
+
+    #[test]
+    fn allocs_divide_by_the_larger_sample_count() {
+        let mut m = OverlayModel::new();
+        let with = |presented, intervals, count| {
+            let mut f = tick(presented);
+            f.intervals = intervals;
+            Sample {
+                frame: f,
+                allocs: Some(AllocTotals {
+                    count,
+                    bytes: count * 100,
+                }),
+                ..sample(f)
+            }
+        };
+        m.push(with(0, 10, 1_000));
+        m.push(with(0, 10, 1_100));
+        assert_eq!(
+            m.rows().last().unwrap(),
+            "allocs 10.0/frame  1000.0 B/frame (process)"
+        );
     }
 
     #[test]

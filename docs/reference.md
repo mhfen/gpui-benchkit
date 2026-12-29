@@ -98,10 +98,10 @@ gpui changes that would remove the parsing:
 
 | Row | Source and meaning |
 | --- | --- |
-| `FPS` | Presented frames per second, from the dirty-to-present histogram count. `FPS 0 idle` means the tick presented no frames. |
+| `FPS` | 1000 divided by the mean present interval in the tick, so it counts animation frames even when the GPU drew them without a CPU draw. Without interval samples the row reads `redraws N/s` instead: dirty-to-present samples per second, with `—` for the interval stats. `FPS 0 idle` means the tick had neither kind of sample. |
 | `p50`, `p99`, `max` | Present interval over the tick. gpui records intervals only while the app window animates and is active, so an input-only app shows `—`. Clicking the overlay makes it the key window and blanks them. |
 | `CPU draw` | Mean `Window::draw` duration. |
-| `wait + GPU + present` | Mean dirty-to-present minus mean draw, clamped at 0. It includes the wait between invalidation and draw, so the row covers more than GPU time. |
+| `wait + GPU + present` | Mean dirty-to-present minus mean draw, clamped at 0. It shows only when the tick has as many draws as dirty-to-present samples; throttled and GPU-only frames break that pairing. Otherwise the row reads `CPU draw X ms   dirty-to-present Y ms`. It includes the wait between invalidation and draw, so the row covers more than GPU time. |
 | `quads`, `sprites`, `paths`, `batches` | Primitive and batch counts of the app window's last scene, using the kit's `SceneStats` rules. Shown only with the `scene` feature. |
 | `RSS` | Process resident memory, read every tick (`task_info` on macOS, `/proc/self/statm` on Linux), with a 60 s trend in MB/min once two samples exist. A failed read shows `—` and logs once. |
 | `allocs`, `/frame ... (process)` | Allocations and bytes per presented frame, from `CountingAlloc`. The count covers every thread, hence "(process)". Hidden unless the app installs `CountingAlloc` as its global allocator. The count includes the overlay's own allocations, made at 4 Hz. |

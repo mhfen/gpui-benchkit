@@ -18,24 +18,35 @@ pub struct Percentiles {
 /// Frame statistics for one tick.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FrameTick {
-    /// Frames presented during the tick.
+    /// Dirty-to-present samples: frames that were drawn and presented.
     pub presented: u64,
+    /// Present-interval samples: frames presented while animating, drawn or not.
+    pub intervals: u64,
     /// Real time the tick covers.
     pub elapsed: Duration,
-    /// Presented frames per second; `None` when the tick is too short to divide by.
+    /// Frames per second from the mean present interval; `None` without intervals.
     pub fps: Option<f64>,
+    /// Dirty-to-present samples per second, the fallback when there are no intervals.
+    pub redraw_rate: Option<f64>,
     /// Present-interval percentiles; `None` without interval samples.
     pub interval_ms: Option<Percentiles>,
     /// Mean `Window::draw` duration.
     pub cpu_draw_ms: Option<f64>,
-    /// Mean dirty-to-present minus mean draw, clamped at 0.
+    /// Mean dirty-to-present duration.
+    pub dirty_to_present_ms: Option<f64>,
+    /// Mean dirty-to-present minus mean draw, clamped at 0; `None` unless every draw was presented.
     pub after_draw_ms: Option<f64>,
 }
 
 impl FrameTick {
-    /// True when no frame was presented.
+    /// True when neither interval nor dirty-to-present samples were recorded.
     pub fn is_idle(&self) -> bool {
-        self.presented == 0
+        self.presented == 0 && self.intervals == 0
+    }
+
+    /// Frames in the tick: the larger of the two sample counts.
+    pub fn frames(&self) -> u64 {
+        self.presented.max(self.intervals)
     }
 }
 
@@ -92,7 +103,10 @@ fn compute(
 
     let cpu_draw_ms = (!draw.is_empty()).then(|| draw.mean() / NS_PER_MS);
     let d2p_ms = (!d2p.is_empty()).then(|| d2p.mean() / NS_PER_MS);
-    let after_draw_ms = d2p_ms.zip(cpu_draw_ms).map(|(d, c)| (d - c).max(0.0));
+    // Throttled and GPU-only frames break the draw/present pairing, so the split needs equal counts.
+    let after_draw_ms = (draw.len() == d2p.len())
+        .then(|| d2p_ms.zip(cpu_draw_ms).map(|(d, c)| (d - c).max(0.0)))
+        .flatten();
     let interval_ms = (!interval.is_empty()).then(|| Percentiles {
         p50: interval.value_at_quantile(0.5) as f64 / NS_PER_MS,
         p99: interval.value_at_quantile(0.99) as f64 / NS_PER_MS,
@@ -101,10 +115,14 @@ fn compute(
     let presented = d2p.len();
     Some(FrameTick {
         presented,
+        intervals: interval.len(),
         elapsed: tick,
-        fps: (tick >= MIN_ELAPSED).then(|| presented as f64 / tick.as_secs_f64()),
+        fps: (!interval.is_empty()).then(|| 1000.0 * NS_PER_MS / interval.mean()),
+        redraw_rate: (presented > 0 && tick >= MIN_ELAPSED)
+            .then(|| presented as f64 / tick.as_secs_f64()),
         interval_ms,
         cpu_draw_ms,
+        dirty_to_present_ms: d2p_ms,
         after_draw_ms,
     })
 }
@@ -164,7 +182,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(t.presented, 15);
-        assert_eq!(t.fps, Some(60.0));
+        assert!((t.fps.unwrap() - 1000.0 / 16.6).abs() < 0.2);
         assert!((t.cpu_draw_ms.unwrap() - 8.0).abs() < 0.1);
         assert!((t.after_draw_ms.unwrap() - 4.0).abs() < 0.1);
         assert!((t.interval_ms.unwrap().p50 - 16.6).abs() < 0.1);
@@ -177,7 +195,7 @@ mod tests {
         d.tick(s.clone(), TICK);
         let t = d.tick(s, TICK).unwrap();
         assert!(t.is_idle());
-        assert_eq!(t.fps, Some(0.0));
+        assert_eq!((t.fps, t.redraw_rate), (None, None));
         assert_eq!(
             (t.interval_ms, t.cpu_draw_ms, t.after_draw_ms),
             (None, None, None)
@@ -189,7 +207,8 @@ mod tests {
         let mut d = FrameDiff::new();
         d.tick(snap(&[], &[], &[]), TICK);
         let t = d.tick(snap(&[(10.0, 3)], &[(4.0, 3)], &[]), TICK).unwrap();
-        assert_eq!(t.fps, Some(12.0));
+        assert_eq!(t.fps, None);
+        assert_eq!(t.redraw_rate, Some(12.0));
         assert_eq!(t.interval_ms, None);
     }
 
@@ -211,7 +230,7 @@ mod tests {
     }
 
     #[test]
-    fn fps_uses_real_elapsed_time() {
+    fn redraw_rate_uses_real_elapsed_time() {
         let mut d = FrameDiff::new();
         d.tick(snap(&[], &[], &[]), TICK);
         let t = d
@@ -220,18 +239,41 @@ mod tests {
                 Duration::from_millis(500),
             )
             .unwrap();
-        assert_eq!(t.fps, Some(60.0));
+        assert_eq!(t.redraw_rate, Some(60.0));
         assert_eq!(t.elapsed, Duration::from_millis(500));
     }
 
     #[test]
-    fn zero_elapsed_gives_no_fps() {
+    fn zero_elapsed_gives_no_redraw_rate() {
         let mut d = FrameDiff::new();
         d.tick(snap(&[], &[], &[]), TICK);
         let t = d
             .tick(snap(&[(10.0, 3)], &[(4.0, 3)], &[]), Duration::ZERO)
             .unwrap();
         assert_eq!(t.presented, 3);
-        assert_eq!(t.fps, None);
+        assert_eq!(t.redraw_rate, None);
+    }
+
+    #[test]
+    fn gpu_only_animation_has_fps_from_intervals() {
+        let mut d = FrameDiff::new();
+        d.tick(snap(&[], &[], &[]), TICK);
+        let t = d.tick(snap(&[], &[], &[(16.0, 15)]), TICK).unwrap();
+        assert!(!t.is_idle());
+        assert_eq!((t.presented, t.intervals, t.frames()), (0, 15, 15));
+        assert!((t.fps.unwrap() - 62.5).abs() < 0.1);
+        assert!(t.interval_ms.is_some());
+    }
+
+    #[test]
+    fn split_needs_matching_draw_and_present_counts() {
+        let mut d = FrameDiff::new();
+        d.tick(snap(&[], &[], &[]), TICK);
+        let t = d
+            .tick(snap(&[(10.0, 1)], &[(4.0, 1), (20.0, 1)], &[]), TICK)
+            .unwrap();
+        assert_eq!(t.after_draw_ms, None);
+        assert!((t.dirty_to_present_ms.unwrap() - 10.0).abs() < 0.1);
+        assert!((t.cpu_draw_ms.unwrap() - 12.0).abs() < 0.1);
     }
 }

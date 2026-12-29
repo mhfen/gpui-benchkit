@@ -72,10 +72,10 @@ RSS 412 MB  +3.1 MB/min
 allocs 9.3/frame  1.7 KB/frame (process)
 ```
 
-- **FPS** counts presented frames. `FPS 0 idle` is a valid tick.
+- **FPS** is 1000 divided by the mean present interval, so GPU-only animation frames count. Without interval samples the row reads `redraws N/s` (dirty-to-present samples per second). `FPS 0 idle` means neither kind of sample arrived, and is a valid tick.
 - **p50, p99, max** are present intervals. gpui records them only while the app window animates and is active, so an input-only app shows `—`. Clicking the overlay makes it the key window and blanks them until the app window is active again.
 - **CPU draw** is the mean `Window::draw` duration.
-- **wait + GPU + present** is mean dirty-to-present minus mean draw. It includes the wait between invalidation and draw, so the row covers more than GPU time.
+- **wait + GPU + present** is mean dirty-to-present minus mean draw. It shows only when the tick has as many draws as dirty-to-present samples; otherwise the row shows `CPU draw` and `dirty-to-present` as two separate means. It includes the wait between invalidation and draw, so the row covers more than GPU time.
 - **RSS** is process resident memory. A failed read shows `—`.
 - **allocs, bytes per frame** count every thread (`process`) and appear only when `CountingAlloc` is installed. The count includes the overlay's own allocations, made at 4 Hz.
 
