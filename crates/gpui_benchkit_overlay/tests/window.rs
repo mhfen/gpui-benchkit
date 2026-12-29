@@ -2,7 +2,7 @@ use gpui::{
     div, AnyWindowHandle, AppContext as _, Context, IntoElement, Render, Styled, TestAppContext,
     Window,
 };
-use gpui_benchkit_overlay::{is_open, model::TICK, toggle, ToggleFrameOverlay};
+use gpui_benchkit_overlay::{is_open, model::TICK, ticks_for_test, toggle, ToggleFrameOverlay};
 
 struct Root;
 
@@ -105,6 +105,8 @@ fn idle_app_not_redrawn(cx: &mut TestAppContext) {
         cx.run_until_parked();
     }
     assert_eq!(count(cx), before);
+    let ticks = cx.update(|cx| ticks_for_test(w, cx)).unwrap_or(0);
+    assert!(ticks >= 7, "overlay ticked {ticks} times");
 }
 
 #[gpui::test]

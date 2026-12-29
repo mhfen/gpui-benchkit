@@ -32,19 +32,22 @@ enum Entry {
 }
 
 #[derive(Default)]
-struct Overlays(HashMap<AnyWindowHandle, Entry>);
+struct Overlays {
+    entries: HashMap<AnyWindowHandle, Entry>,
+    ticks: HashMap<AnyWindowHandle, u64>,
+}
 
 impl Global for Overlays {}
 
 /// Opens the overlay for `app_window`, or closes it if already open.
 /// A call while the overlay is still opening does nothing.
 pub fn toggle(app_window: AnyWindowHandle, cx: &mut App) {
-    match cx.default_global::<Overlays>().0.get(&app_window) {
+    match cx.default_global::<Overlays>().entries.get(&app_window) {
         // A pending open can't be cancelled safely, so a second call is a no-op.
         Some(Entry::Opening(_)) => return,
         Some(Entry::Open(handle)) => {
             let handle = *handle;
-            cx.default_global::<Overlays>().0.remove(&app_window);
+            cx.default_global::<Overlays>().entries.remove(&app_window);
             // A stale entry (overlay closed by its own action) falls through to reopen.
             if cx.windows().contains(&handle) {
                 close(handle, cx);
@@ -53,17 +56,14 @@ pub fn toggle(app_window: AnyWindowHandle, cx: &mut App) {
         }
         None => {}
     }
-    let bounds = cx
-        .update_window(app_window, |_, window, _| window.bounds())
-        .ok();
-    if bounds.is_none() {
+    let Ok(bounds) = cx.update_window(app_window, |_, window, _| window.bounds()) else {
         return;
-    }
+    };
     let options = WindowOptions {
         kind: WindowKind::PopUp,
         focus: false,
         show: true,
-        window_bounds: bounds.map(|b| WindowBounds::Windowed(overlay_bounds(b))),
+        window_bounds: Some(WindowBounds::Windowed(overlay_bounds(bounds))),
         ..Default::default()
     };
     let open = cx.open_window(options, move |window, cx| {
@@ -75,25 +75,33 @@ pub fn toggle(app_window: AnyWindowHandle, cx: &mut App) {
             let overlays = cx.default_global::<Overlays>();
             match result {
                 Ok(handle) => {
-                    overlays.0.insert(app_window, Entry::Open(handle.into()));
+                    overlays
+                        .entries
+                        .insert(app_window, Entry::Open(handle.into()));
                 }
                 Err(err) => {
-                    overlays.0.remove(&app_window);
+                    overlays.entries.remove(&app_window);
                     eprintln!("gpui_benchkit_overlay: open failed: {err}");
                 }
             }
         });
     });
     cx.default_global::<Overlays>()
-        .0
+        .entries
         .insert(app_window, Entry::Opening(task));
+}
+
+/// Ticks that read `app_window` through the production path; for tests.
+#[doc(hidden)]
+pub fn ticks_for_test(app_window: AnyWindowHandle, cx: &App) -> Option<u64> {
+    cx.try_global::<Overlays>()?.ticks.get(&app_window).copied()
 }
 
 /// True while an overlay window exists (or is opening) for `app_window`.
 pub fn is_open(app_window: AnyWindowHandle, cx: &App) -> bool {
     match cx
         .try_global::<Overlays>()
-        .and_then(|o| o.0.get(&app_window))
+        .and_then(|o| o.entries.get(&app_window))
     {
         Some(Entry::Opening(_)) => true,
         Some(Entry::Open(handle)) => cx.windows().contains(handle),
@@ -106,10 +114,8 @@ fn close(handle: AnyWindowHandle, cx: &mut App) {
 }
 
 fn overlay_bounds(app: Bounds<gpui::Pixels>) -> Bounds<gpui::Pixels> {
-    let origin = point(
-        app.origin.x + app.size.width - px(WIDTH + MARGIN),
-        app.origin.y + px(MARGIN),
-    );
+    let x = (app.size.width - px(WIDTH + MARGIN)).max(px(0.0));
+    let origin = point(app.origin.x + x, app.origin.y + px(MARGIN));
     Bounds {
         origin,
         size: size(px(WIDTH), px(HEIGHT)),
@@ -157,9 +163,15 @@ impl Overlay {
                 )),
             )
         });
+        if read.is_ok() {
+            *cx.default_global::<Overlays>()
+                .ticks
+                .entry(self.app_window)
+                .or_default() += 1;
+        }
         let Ok(read) = read else {
             let app_window = self.app_window;
-            cx.default_global::<Overlays>().0.remove(&app_window);
+            cx.default_global::<Overlays>().entries.remove(&app_window);
             window.remove_window();
             return false;
         };
