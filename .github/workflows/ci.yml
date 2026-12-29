@@ -60,6 +60,17 @@ jobs:
       - run: cargo build --workspace
       - run: cargo build -p gpui_benchkit --features bench --benches
       - run: cargo test --workspace
+      - name: Doctor passes on Linux and finds lavapipe
+        run: |
+          cargo run -q -p gpui_benchkit_cli -- doctor --verbose --json > doctor.json
+          jq -e '[.findings[] | select(.id == "vulkan-icd" and .level == "info")] | length == 1' doctor.json
+          jq -e '[.findings[] | select(.level == "error" or .level == "warn" and .id == "vulkan-loader")] | length == 0' doctor.json
+      - name: Doctor flags a Wayland session for an x11-only build
+        run: |
+          cargo build -q -p gpui_benchkit_cli
+          env -u DISPLAY WAYLAND_DISPLAY=wayland-0 target/debug/gpui-benchkit doctor --json \
+            --manifest-path crates/gpui_benchkit_cli/tests/fixtures/doctor/x11_only/Cargo.toml > x11.json
+          jq -e '[.findings[] | select(.id == "display-backend" and .level == "warn" and .package == "doctor_fixture_x11_only" and .features == ["wayland"])] | length == 1' x11.json
       - name: Vulkan device is lavapipe
         run: |
           sudo apt-get install -y vulkan-tools

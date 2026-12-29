@@ -1,0 +1,6 @@
+gpui_platform v0.3.0
+├── gpui_platform feature "font-kit"
+│   └── doctor_fixture_x11_only v0.1.0 (/fixture/x11_only)
+│       └── doctor_fixture_x11_only feature "default" (command-line)
+└── gpui_platform feature "x11"
+    └── doctor_fixture_x11_only v0.1.0 (/fixture/x11_only) (*)

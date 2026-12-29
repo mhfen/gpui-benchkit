@@ -1,0 +1,10 @@
+[package]
+name = "doctor_fixture_x11_only"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+gpui_platform = { version = "0.3.0", default-features = false, features = ["x11", "font-kit"] }
