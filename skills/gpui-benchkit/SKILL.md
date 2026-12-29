@@ -29,3 +29,7 @@ Baseline and new runs must come from the same machine (including `machine.gpu`, 
 ## Reporting
 
 State the scenario, `cpu_excl_mean_ms`, allocs and bytes per frame, primitive and batch counts and the path to `results.json`. GPU time, allocs and bytes are parsed from gpui's stderr (`"source": "stderr"`); say so when relying on them.
+
+## Finding the cause
+
+For a flagged scenario, see the README's "Profiling a regression": build with `CARGO_PROFILE_BENCH_DEBUG=true cargo bench --bench <bench> --no-run`, then run the printed executable with `--bench --profile-time 10 'Group/scenario/name'` under a sampling profiler, with `CARGO_TARGET_DIR` set to a scratch dir.

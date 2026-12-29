@@ -181,6 +181,23 @@ jobs:
 - Hosted runners are noisy; raise `threshold` or `noise-floor-ms` if you see flapping, or bench on a dedicated runner.
 - The action skips the install when `gpui-benchkit --version` already reports the wanted version, so caching `~/.cargo/bin/gpui-benchkit` is enough to skip the build; any other version is replaced. `cli-git-ref` always reinstalls.
 
+## Profiling a regression
+
+When `compare` flags a scenario, profile just that scenario. No extra tooling ships with the kit; use any sampling profiler.
+
+```sh
+# Debug symbols in the bench build; prints the bench executable's path.
+CARGO_PROFILE_BENCH_DEBUG=true cargo bench --bench <bench> --no-run
+# Criterion IDs are Group/scenario/name; list them with:
+<exe> --bench --list
+# Run one scenario for 10 s, no statistics; a scratch target dir keeps its side files out of `report`.
+CARGO_TARGET_DIR="$(mktemp -d)" samply record <exe> --bench --profile-time 10 'Group/scenario/name'
+```
+
+- [samply](https://github.com/mstange/samply) (macOS, Linux) opens the profile in Firefox Profiler. On Linux it needs `kernel.perf_event_paranoid` at 1 or lower.
+- macOS without samply: `xcrun xctrace record --template 'Time Profiler' --launch -- <exe> --bench --profile-time 10 '<id>'`.
+- Linux without samply: `perf record -g -- <exe> --bench --profile-time 10 '<id>'`.
+
 ## Limitations
 
 - macOS and Linux are both tested in CI. Linux runs the benches headless on software Vulkan (lavapipe); on Ubuntu install `mesa-vulkan-drivers` and a font package such as `fonts-dejavu-core`. No display server is needed.
