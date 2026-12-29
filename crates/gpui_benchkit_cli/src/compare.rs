@@ -210,17 +210,48 @@ fn check_headers(base: &Value, new: &Value, opts: &Options) -> Result<(), String
     if opts.force {
         return Ok(());
     }
+    if let Some(e) = gpu_mismatch(base, new) {
+        return Err(e);
+    }
     for field in ["machine", "gpui_rev"] {
-        let (b, n) = (base.get(field), new.get(field));
+        let (b, n) = (without_gpu(base.get(field)), without_gpu(new.get(field)));
         if b != n {
             return Err(format!(
                 "`{field}` differs: BASE {}, NEW {}; pass --force to compare anyway",
-                b.map_or("missing".into(), Value::to_string),
-                n.map_or("missing".into(), Value::to_string)
+                b.map_or("missing".into(), |v| v.to_string()),
+                n.map_or("missing".into(), |v| v.to_string())
             ));
         }
     }
     Ok(())
+}
+
+/// `machine` without `gpu`, which has its own check so older results lacking it still compare.
+fn without_gpu(field: Option<&Value>) -> Option<Value> {
+    let mut field = field?.clone();
+    if let Some(machine) = field.as_object_mut() {
+        machine.remove("gpu");
+    }
+    Some(field)
+}
+
+fn machine_gpu(doc: &Value) -> Option<&Value> {
+    doc.get("machine")?.get("gpu").filter(|g| !g.is_null())
+}
+
+fn gpu_mismatch(base: &Value, new: &Value) -> Option<String> {
+    let (b, n) = (machine_gpu(base)?, machine_gpu(new)?);
+    (b != n).then(|| {
+        format!("`machine.gpu` differs: BASE {b}, NEW {n}; pass --force to compare anyway")
+    })
+}
+
+/// Set when either side lacks `machine.gpu`, so the GPU was not checked.
+fn gpu_unchecked_note(base: &Value, new: &Value, opts: &Options) -> Option<&'static str> {
+    if opts.force || (machine_gpu(base).is_some() && machine_gpu(new).is_some()) {
+        return None;
+    }
+    Some("`machine.gpu` is missing from BASE or NEW (older results or undetected); GPU was not checked.")
 }
 
 fn regressed(base: f64, new: f64, metric: &Metric, opts: &Options) -> bool {
@@ -346,7 +377,7 @@ fn markdown_notes(opts: &Options) -> Vec<&'static str> {
     notes
 }
 
-fn markdown(rows: &[Row], opts: &Options) -> String {
+fn markdown(rows: &[Row], opts: &Options, gpu_note: Option<&str>) -> String {
     let regressions = rows.iter().filter(|r| r.regressed).count();
     let mut out = match regressions {
         0 => "### ✅ no regressions\n\n".to_string(),
@@ -371,7 +402,7 @@ fn markdown(rows: &[Row], opts: &Options) -> String {
             verdict
         ));
     }
-    for note in markdown_notes(opts) {
+    for note in markdown_notes(opts).into_iter().chain(gpu_note) {
         out.push_str(&format!("\n> {note}\n"));
     }
     out
@@ -410,14 +441,20 @@ fn execute(opts: &Options) -> (String, Result<i32, String>) {
     }
     let evaluated = load(&opts.base)
         .and_then(|base| Ok((base, load(&opts.new)?)))
-        .and_then(|(base, new)| evaluate(&base, &new, opts));
-    let rows = match evaluated {
-        Ok(rows) => rows,
+        .and_then(|(base, new)| {
+            let rows = evaluate(&base, &new, opts)?;
+            Ok((rows, gpu_unchecked_note(&base, &new, opts)))
+        });
+    let (rows, gpu_note) = match evaluated {
+        Ok(v) => v,
         Err(e) => return refuse(e),
     };
     let out = if opts.markdown {
-        markdown(&rows, opts)
+        markdown(&rows, opts, gpu_note)
     } else {
+        if let Some(note) = gpu_note {
+            eprintln!("note: {note}");
+        }
         table(&rows)
     };
     (out, Ok(i32::from(rows.iter().any(|r| r.regressed))))
@@ -656,6 +693,57 @@ mod tests {
         assert_eq!(exec(&simple(10.0), &slow, |o| o.force = true), Ok(1));
     }
 
+    fn with_gpu(mut d: Value, gpu: Value) -> Value {
+        d["machine"]["gpu"] = gpu;
+        d
+    }
+
+    fn gpu(name: &str, driver: &str) -> Value {
+        json!({"name": name, "driver": driver})
+    }
+
+    #[test]
+    fn compare_refuses_gpu_name_or_driver_mismatch_and_force_overrides() {
+        let base = with_gpu(simple(10.0), gpu("Iris Xe", "Mesa 23.2"));
+        for other in [gpu("UHD 620", "Mesa 23.2"), gpu("Iris Xe", "Mesa 24.0")] {
+            let new = with_gpu(simple(10.0), other);
+            let err = exec(&base, &new, |_| {}).unwrap_err();
+            assert!(err.contains("machine.gpu"), "{err}");
+            assert_eq!(exec(&base, &new, |o| o.force = true), Ok(0));
+        }
+    }
+
+    #[test]
+    fn compare_accepts_matching_gpu() {
+        let g = gpu("Iris Xe", "Mesa 23.2");
+        let (a, b) = (with_gpu(simple(10.0), g.clone()), with_gpu(simple(10.0), g));
+        assert_eq!(exec(&a, &b, |_| {}), Ok(0));
+    }
+
+    #[test]
+    fn compare_notes_but_does_not_refuse_absent_or_null_gpu() {
+        let with = with_gpu(simple(10.0), gpu("Iris Xe", "Mesa 23.2"));
+        let null = with_gpu(simple(10.0), Value::Null);
+        for (a, b) in [
+            (&with, &simple(10.0)),
+            (&simple(10.0), &with),
+            (&with, &null),
+        ] {
+            assert_eq!(exec(a, b, |_| {}), Ok(0));
+            assert!(gpu_unchecked_note(a, b, &Options::new("b".into(), "n".into())).is_some());
+        }
+        let both = gpu_unchecked_note(&with, &with, &Options::new("b".into(), "n".into()));
+        assert!(both.is_none());
+    }
+
+    #[test]
+    fn markdown_carries_gpu_unchecked_note() {
+        let opts = md_opts();
+        let rows = evaluate(&simple(10.0), &simple(10.0), &opts).unwrap();
+        let note = gpu_unchecked_note(&simple(10.0), &simple(10.0), &opts);
+        assert!(markdown(&rows, &opts, note).contains("GPU was not checked"));
+    }
+
     #[test]
     fn compare_refuses_gpui_rev_mismatch() {
         let mut other = simple(10.0);
@@ -751,7 +839,7 @@ mod tests {
 
     #[test]
     fn markdown_regression_has_header_table_and_verdicts() {
-        let text = markdown(&two_metric_rows(10.6), &md_opts());
+        let text = markdown(&two_metric_rows(10.6), &md_opts(), None);
         let expected = "### ❌ 1 regression\n\n\
             | scenario | metric | base | new | delta | verdict |\n\
             | --- | --- | ---: | ---: | ---: | --- |\n\
@@ -763,7 +851,7 @@ mod tests {
 
     #[test]
     fn markdown_clean_run_says_no_regressions() {
-        let text = markdown(&two_metric_rows(10.0), &md_opts());
+        let text = markdown(&two_metric_rows(10.0), &md_opts(), None);
         assert!(text.starts_with("### ✅ no regressions\n"), "{text}");
         assert!(!text.contains("regression**"), "{text}");
     }
@@ -776,7 +864,7 @@ mod tests {
             force: true,
             ..md_opts()
         };
-        let text = markdown(&evaluate(&simple(10.0), &new, &opts).unwrap(), &opts);
+        let text = markdown(&evaluate(&simple(10.0), &new, &opts).unwrap(), &opts, None);
         assert!(text.starts_with("### ❌ 2 regressions\n"), "{text}");
         assert!(!text.contains("not gated"), "{text}");
         assert!(text.contains("`--force`"), "{text}");
@@ -788,7 +876,7 @@ mod tests {
         let mut base = simple(10.0);
         base["scenarios"][0]["name"] = json!("a|b\n<x>");
         let rows = evaluate(&base, &base, &md_opts()).unwrap();
-        let text = markdown(&rows, &md_opts());
+        let text = markdown(&rows, &md_opts(), None);
         assert!(text.contains("| Demo/a\\|b \\<x\\> |"), "{text}");
         for line in text.lines().filter(|l| l.starts_with("| Demo")) {
             assert_eq!(line.replace("\\|", "").matches('|').count(), 7, "{line}");
@@ -860,7 +948,7 @@ mod tests {
             d
         };
         let rows = evaluate(&with_bytes(1000.0), &with_bytes(1200.0), &md_opts()).unwrap();
-        let text = markdown(&rows, &md_opts());
+        let text = markdown(&rows, &md_opts(), None);
         assert!(text.starts_with("### ❌ 1 regression\n"), "{text}");
         assert!(
             text.contains("| Demo/a | `bytes_per_frame` | 1000.0000 | 1200.0000 | +20.0% | ❌ **regression** |"),

@@ -335,6 +335,17 @@ fn resolve_target(opts: &Options, workspace: &Path) -> PathBuf {
         .unwrap_or_else(|| workspace.join("target"))
 }
 
+/// `null` plus a stderr note when the GPU cannot be identified; never a guess.
+fn gpu_json(gpu: Result<results::Gpu, String>) -> Value {
+    match gpu {
+        Ok(gpu) => gpu.to_json(),
+        Err(e) => {
+            eprintln!("gpui-benchkit: machine.gpu is null: {e}");
+            Value::Null
+        }
+    }
+}
+
 pub fn build(opts: &Options) -> Result<Outcome, String> {
     let cwd = std::env::current_dir().map_err(|e| format!("current directory: {e}"))?;
     let lock_path = resolve_lockfile(opts.lockfile.as_deref(), &cwd)?
@@ -584,6 +595,7 @@ pub fn build(opts: &Options) -> Result<Outcome, String> {
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
             "model": results::machine_model(),
+            "gpu": gpu_json(results::machine_gpu()),
         },
         "notes": {
             "allocs_per_frame": "GPUI's per-iteration median; one iteration is one frame in bench_view",
@@ -721,6 +733,19 @@ mod tests {
         let text = fs::read_to_string(&path).unwrap();
         let key = format!("{{\"workspace\":{:?},", workspace.to_str().unwrap());
         fs::write(&path, text.replacen('{', &key, 1)).unwrap();
+    }
+
+    #[test]
+    fn gpu_json_records_gpu_or_null() {
+        let gpu = results::Gpu {
+            name: "Apple M1".into(),
+            driver: "metal4".into(),
+        };
+        assert_eq!(
+            gpu_json(Ok(gpu)),
+            json!({"name": "Apple M1", "driver": "metal4"})
+        );
+        assert_eq!(gpu_json(Err("no vulkaninfo".into())), Value::Null);
     }
 
     #[test]

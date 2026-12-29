@@ -15,7 +15,7 @@ Never quote a perf number without the results file it came from. A number with n
 4. `gpui-benchkit report --log target/bench.log`. Writes `target/benchkit/results.json`. Run it inside the workspace: gpui's revision comes from the nearest `Cargo.lock` above the cwd, or `--lockfile PATH`. `--target` defaults to `$CARGO_TARGET_DIR`, else `<workspace>/target`; side files from other workspaces are skipped (counted on stderr). It refuses failed, mixed or stale scenarios; do not work around that with `--allow-mixed` unless you know why.
 5. Compare against a saved baseline: `gpui-benchkit compare BASE.json NEW.json`. Exit 0 no regression, 1 regression, 2 refused. Use `--gpu` to gate GPU time too. `--markdown` prints a PR-ready table (same exit codes). To gate PRs, use the `mhfen/gpui-benchkit@<release tag>` GitHub Action (README, "PRs"): it bench-compares base vs head on one runner and posts a sticky comment.
 
-Baseline and new runs must come from the same machine and gpui rev; `compare` refuses otherwise (`--force` overrides, and then say so).
+Baseline and new runs must come from the same machine (including `machine.gpu`, queried from the OS by `report`; null when undetected, then `compare` only notes it) and gpui rev; `compare` refuses otherwise (`--force` overrides, and then say so).
 
 ## Pitfalls
 

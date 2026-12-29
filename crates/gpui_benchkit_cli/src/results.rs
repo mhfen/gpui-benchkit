@@ -66,6 +66,167 @@ pub fn machine_model() -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
+/// The GPU a run was measured on, as recorded in `machine.gpu`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Gpu {
+    pub name: String,
+    pub driver: String,
+}
+
+impl Gpu {
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({"name": self.name, "driver": self.driver})
+    }
+}
+
+/// Queries the OS for the GPU; gpui 0.3 exposes no adapter info for bench windows.
+pub fn machine_gpu() -> Result<Gpu, String> {
+    if cfg!(target_os = "macos") {
+        let json = run_stdout("system_profiler", &["SPDisplaysDataType", "-json"])?;
+        return parse_system_profiler(&json);
+    }
+    if cfg!(target_os = "linux") {
+        return linux_gpu();
+    }
+    Err(format!("no GPU query for {}", std::env::consts::OS))
+}
+
+fn run_stdout(program: &str, args: &[&str]) -> Result<String, String> {
+    let out = Command::new(program)
+        .args(args)
+        .output()
+        .map_err(|e| format!("cannot run `{program}`: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "`{program}` failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn linux_gpu() -> Result<Gpu, String> {
+    let vulkan = run_stdout("vulkaninfo", &["--summary"]).and_then(|t| parse_vulkaninfo(&t));
+    let Err(vulkan_err) = vulkan else {
+        return vulkan;
+    };
+    drm_gpu(Path::new("/sys/class/drm"))
+        .map_err(|drm_err| format!("{vulkan_err}; sysfs fallback: {drm_err}"))
+}
+
+/// Apple GPUs report the Metal family as the driver; the OS version is the real driver.
+fn parse_system_profiler(json: &str) -> Result<Gpu, String> {
+    let doc: serde_json::Value =
+        serde_json::from_str(json).map_err(|e| format!("system_profiler output: {e}"))?;
+    let cards = doc["SPDisplaysDataType"]
+        .as_array()
+        .ok_or("system_profiler output has no SPDisplaysDataType")?;
+    let mut names = Vec::new();
+    let mut drivers: Vec<String> = Vec::new();
+    for card in cards {
+        let Some(name) = card["sppci_model"].as_str() else {
+            continue;
+        };
+        let driver = card["spdisplays_mtlgpufamilysupport"]
+            .as_str()
+            .map_or("unknown", |d| d.trim_start_matches("spdisplays_"));
+        names.push(name.to_string());
+        if !drivers.iter().any(|d| d == driver) {
+            drivers.push(driver.to_string());
+        }
+    }
+    if names.is_empty() {
+        return Err("system_profiler lists no GPU".into());
+    }
+    Ok(Gpu {
+        name: names.join(" + "),
+        driver: drivers.join(" + "),
+    })
+}
+
+#[derive(Default)]
+struct VkDevice {
+    cpu: bool,
+    name: Option<String>,
+    driver: Option<String>,
+    info: Option<String>,
+}
+
+impl VkDevice {
+    fn into_gpu(self) -> Option<(bool, Gpu)> {
+        let driver = [self.driver, self.info]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" ");
+        Some((
+            self.cpu,
+            Gpu {
+                name: self.name?,
+                driver,
+            },
+        ))
+    }
+}
+
+/// First non-CPU device of `vulkaninfo --summary`, else the first device (lavapipe).
+fn parse_vulkaninfo(text: &str) -> Result<Gpu, String> {
+    let mut devices = Vec::new();
+    let mut current = VkDevice::default();
+    for line in text.lines().map(str::trim) {
+        if line.starts_with("GPU") && line.ends_with(':') {
+            devices.extend(std::mem::take(&mut current).into_gpu());
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let value = value.trim().to_string();
+        match key.trim() {
+            "deviceType" => current.cpu = value.ends_with("_CPU"),
+            "deviceName" => current.name = Some(value),
+            "driverName" => current.driver = Some(value),
+            "driverInfo" => current.info = Some(value),
+            _ => {}
+        }
+    }
+    devices.extend(current.into_gpu());
+    if devices.is_empty() {
+        return Err("vulkaninfo lists no device".into());
+    }
+    let index = devices.iter().position(|(cpu, _)| !cpu).unwrap_or(0);
+    Ok(devices.swap_remove(index).1)
+}
+
+/// Without vulkaninfo only PCI ids and the kernel driver are known.
+fn drm_gpu(root: &Path) -> Result<Gpu, String> {
+    let mut cards: Vec<_> = std::fs::read_dir(root)
+        .map_err(|e| format!("{}: {e}", root.display()))?
+        .filter_map(Result::ok)
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            name.strip_prefix("card")
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .map(|e| e.path().join("device"))
+        .collect();
+    cards.sort();
+    let card = cards.first().ok_or("no DRM card")?;
+    let read = |f: &str| {
+        std::fs::read_to_string(card.join(f))
+            .map(|s| s.trim().trim_start_matches("0x").to_string())
+            .map_err(|e| format!("{}: {e}", card.join(f).display()))
+    };
+    let driver = std::fs::read_link(card.join("driver"))
+        .ok()
+        .and_then(|l| l.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| "unknown".into());
+    Ok(Gpu {
+        name: format!("pci {}:{}", read("vendor")?, read("device")?),
+        driver,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,5 +259,80 @@ mod tests {
     fn real_lockfile_yields_gpui_identity() {
         let lock = include_str!("../../../Cargo.lock");
         assert!(gpui_rev(lock).is_ok());
+    }
+
+    const SYSTEM_PROFILER: &str = r#"{"SPDisplaysDataType":[{"_name":"kHW_AppleM1Item","spdisplays_mtlgpufamilysupport":"spdisplays_metal4","sppci_model":"Apple M1"}]}"#;
+
+    #[test]
+    fn system_profiler_apple_gpu() {
+        let gpu = parse_system_profiler(SYSTEM_PROFILER).unwrap();
+        assert_eq!(
+            (gpu.name.as_str(), gpu.driver.as_str()),
+            ("Apple M1", "metal4")
+        );
+    }
+
+    #[test]
+    fn system_profiler_joins_multiple_gpus_and_tolerates_missing_driver() {
+        let json = r#"{"SPDisplaysDataType":[{"sppci_model":"Intel UHD 630"},{"sppci_model":"AMD Radeon Pro 560X","spdisplays_mtlgpufamilysupport":"spdisplays_metal3"}]}"#;
+        let gpu = parse_system_profiler(json).unwrap();
+        assert_eq!(gpu.name, "Intel UHD 630 + AMD Radeon Pro 560X");
+        assert_eq!(gpu.driver, "unknown + metal3");
+    }
+
+    #[test]
+    fn system_profiler_without_gpu_or_json_is_error() {
+        assert!(parse_system_profiler(r#"{"SPDisplaysDataType":[]}"#).is_err());
+        assert!(parse_system_profiler(r#"{"other":1}"#).is_err());
+        assert!(parse_system_profiler("not json").is_err());
+    }
+
+    const VULKANINFO_LAVAPIPE: &str = "Devices:\n========\nGPU0:\n\tapiVersion         = 1.3.274\n\tdriverVersion      = 24.0.9\n\tvendorID           = 0x10005\n\tdeviceType         = PHYSICAL_DEVICE_TYPE_CPU\n\tdeviceName         = llvmpipe (LLVM 17.0.6, 256 bits)\n\tdriverID           = DRIVER_ID_MESA_LLVMPIPE\n\tdriverName         = llvmpipe\n\tdriverInfo         = Mesa 24.0.9-0ubuntu0.1 (LLVM 17.0.6)\n";
+
+    #[test]
+    fn vulkaninfo_lavapipe() {
+        let gpu = parse_vulkaninfo(VULKANINFO_LAVAPIPE).unwrap();
+        assert_eq!(gpu.name, "llvmpipe (LLVM 17.0.6, 256 bits)");
+        assert_eq!(gpu.driver, "llvmpipe Mesa 24.0.9-0ubuntu0.1 (LLVM 17.0.6)");
+    }
+
+    #[test]
+    fn vulkaninfo_prefers_hardware_over_cpu_device() {
+        let igpu = "GPU1:\n\tdeviceType = PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU\n\tdeviceName = Intel(R) Iris(R) Xe Graphics (TGL GT2)\n\tdriverName = Intel open-source Mesa driver\n\tdriverInfo = Mesa 23.2.1\n";
+        let text = format!("{VULKANINFO_LAVAPIPE}{igpu}");
+        let gpu = parse_vulkaninfo(&text).unwrap();
+        assert_eq!(gpu.name, "Intel(R) Iris(R) Xe Graphics (TGL GT2)");
+        assert_eq!(gpu.driver, "Intel open-source Mesa driver Mesa 23.2.1");
+    }
+
+    #[test]
+    fn vulkaninfo_without_devices_is_error() {
+        assert!(parse_vulkaninfo("Devices:\n========\n").is_err());
+    }
+
+    #[test]
+    fn drm_reads_pci_ids_and_kernel_driver() {
+        let root = std::env::temp_dir().join(format!("benchkit-drm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dev = root.join("card0/device");
+        std::fs::create_dir_all(&dev).unwrap();
+        std::fs::create_dir_all(root.join("card0-HDMI-A-1")).unwrap();
+        std::fs::write(dev.join("vendor"), "0x8086\n").unwrap();
+        std::fs::write(dev.join("device"), "0x9a49\n").unwrap();
+        std::os::unix::fs::symlink("../../../bus/pci/drivers/i915", dev.join("driver")).unwrap();
+        let gpu = drm_gpu(&root).unwrap();
+        assert_eq!(
+            (gpu.name.as_str(), gpu.driver.as_str()),
+            ("pci 8086:9a49", "i915")
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn drm_without_cards_is_error() {
+        let root = std::env::temp_dir().join(format!("benchkit-drm-empty-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("card0-eDP-1")).unwrap();
+        assert!(drm_gpu(&root).unwrap_err().contains("no DRM card"));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

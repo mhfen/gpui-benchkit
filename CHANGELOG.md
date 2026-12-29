@@ -4,6 +4,10 @@ All notable changes are documented here. Format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Added
+
+- `report` records `machine.gpu` (`name`, `driver`), queried from the OS; `null` with a stderr note when undetected. `compare` refuses a GPU mismatch (`--force` overrides) and only notes when either side lacks it.
+
 ## [0.3.0] - 2026-12-28
 
 `report` reads 0.2 side files, but `compare` refuses a 0.2 baseline (no `batches`) against 0.3 results: rerun baselines with 0.3.
