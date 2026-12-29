@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+readme = "README.md"
 description = "Dev-only live frame overlay for GPUI apps: frame stats, scene counts, memory."
 repository.workspace = true
 keywords.workspace = true

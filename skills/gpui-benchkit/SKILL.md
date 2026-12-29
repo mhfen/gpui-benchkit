@@ -26,6 +26,10 @@ Baseline and new runs must come from the same machine (including `machine.gpu`, 
 - Missing gpui_platform `font-kit`: text is blank, tests pass, GPU numbers look great. Run `doctor`.
 - Setup work inside the frame closure inflates CPU; wrap it in `frame.exclude.time(|| ...)`. Compare gates the excluded figure.
 
+## Live view
+
+For a running app, `gpui_benchkit_overlay` opens a dev-only window with live FPS, CPU draw versus wait + GPU + present, scene counts and memory. See its README.
+
 ## Reporting
 
 State the scenario, `cpu_excl_mean_ms`, allocs and bytes per frame, primitive and batch counts and the path to `results.json`. GPU time, allocs and bytes are parsed from gpui's stderr (`"source": "stderr"`); say so when relying on them.

@@ -1,6 +1,7 @@
 //! Validated headless benchmarks for GPUI apps: virtual clock, scenario checks, cadence proof.
 //!
 //! Enable the `bench` feature for the `view` module (`bench_view`, `ScenarioSpec`, `Frame`).
+//! Enable the `scene` feature for `scene::SceneStats` without the headless platform.
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![warn(missing_docs)]
 

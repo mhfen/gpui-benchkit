@@ -199,6 +199,39 @@ CARGO_TARGET_DIR="$(mktemp -d)" samply record <exe> --bench --profile-time 10 'G
 
 [samply](https://github.com/mstange/samply) works on macOS and Linux. On Linux it needs `kernel.perf_event_paranoid` at 1 or lower. Instead of samply, macOS can use `xcrun xctrace record --template 'Time Profiler' --launch -- <exe> ...` and Linux can use `perf record -g -- <exe> ...`.
 
+## Live overlay
+
+`gpui_benchkit_overlay` opens a small floating window beside your app and shows live FPS, frame-time split, scene counts and memory. The overlay redraws only itself, so an idle app stays idle. It is for dev builds: the app opts in through its own cargo feature, and `scene` is off by default.
+
+```toml
+[features]
+dev-overlay = ["dep:gpui_benchkit_overlay"]
+
+[dependencies]
+gpui_benchkit_overlay = { version = "0.3", optional = true }
+```
+
+```rust
+#[cfg(feature = "dev-overlay")]
+#[global_allocator]
+static A: gpui_benchkit_overlay::CountingAlloc = gpui_benchkit_overlay::CountingAlloc;
+```
+
+Bind a key to `ToggleFrameOverlay` and handle it with the app window's handle:
+
+```rust
+#[cfg(feature = "dev-overlay")]
+cx.bind_keys([KeyBinding::new("f3", gpui_benchkit_overlay::ToggleFrameOverlay, None)]);
+
+// On the root view's element:
+#[cfg(feature = "dev-overlay")]
+let root = root.on_action(cx.listener(|_, _: &gpui_benchkit_overlay::ToggleFrameOverlay, window, cx| {
+    gpui_benchkit_overlay::toggle(window.window_handle(), cx);
+}));
+```
+
+The `scene` feature adds primitive and batch counts, but it compiles gpui with `bench-support` for the whole dev build and pulls in criterion. [docs/reference.md](docs/reference.md#live-overlay) lists every row and label; the [crate README](crates/gpui_benchkit_overlay/README.md) has the details.
+
 ## Limitations
 
 - Benches run in a headless loop with no vsync and no OS input delivery.

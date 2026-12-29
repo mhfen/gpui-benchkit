@@ -39,6 +39,9 @@ jobs:
           echo "$out"
           test "$(echo "$out" | grep -c '^Success$')" -eq 3
       - run: cargo test -p gpui_benchkit --features bench --benches
+      - name: Overlay stays free of criterion by default
+        run: test "$(cargo tree -p gpui_benchkit_overlay -e normal | grep -c criterion)" = 0
+      - run: cargo test -p gpui_benchkit_overlay --features scene
 
   linux:
     if: github.event_name != 'schedule'
@@ -86,6 +89,9 @@ jobs:
           echo "$out"
           test "$(echo "$out" | grep -c '^Success$')" -eq 3
       - run: cargo test -p gpui_benchkit --features bench --test input_response
+      - name: Overlay stays free of criterion by default
+        run: test "$(cargo tree -p gpui_benchkit_overlay -e normal | grep -c criterion)" = 0
+      - run: cargo test -p gpui_benchkit_overlay --features scene
 
   msrv:
     if: github.event_name != 'schedule'
