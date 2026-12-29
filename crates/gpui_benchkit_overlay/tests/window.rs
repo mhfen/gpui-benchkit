@@ -2,7 +2,9 @@ use gpui::{
     div, AnyWindowHandle, AppContext as _, Context, FocusHandle, InteractiveElement as _,
     IntoElement, Render, Styled, TestAppContext, Window,
 };
-use gpui_benchkit_overlay::{is_open, ticks_for_test, toggle, ToggleFrameOverlay, TICK};
+use gpui_benchkit_overlay::{
+    is_open, rows_for_test, ticks_for_test, toggle, ToggleFrameOverlay, TICK,
+};
 
 struct Root;
 
@@ -170,4 +172,35 @@ fn toggle_from_inside_app_window_action(cx: &mut TestAppContext) {
     dispatch(cx);
     assert!(!cx.update(|cx| is_open(w, cx)));
     assert_eq!(cx.windows().len(), 1);
+}
+
+#[gpui::test]
+fn inactive_app_window_is_flagged(cx: &mut TestAppContext) {
+    let w = app_window(cx);
+    cx.update_window(w, |_, window, _| window.activate_window())
+        .unwrap();
+    do_toggle(cx, w);
+    // The first tick only sets the frame baseline.
+    cx.executor().advance_clock(TICK);
+    cx.run_until_parked();
+    let first_row = |cx: &mut TestAppContext| {
+        cx.executor().advance_clock(TICK);
+        cx.run_until_parked();
+        cx.update(|cx| rows_for_test(w, cx))
+            .and_then(|rows| rows.into_iter().next())
+            .expect("overlay rows")
+    };
+    assert!(!first_row(cx).starts_with("app inactive"));
+
+    let overlay = cx.windows().into_iter().find(|h| *h != w).unwrap();
+    cx.update_window(overlay, |_, window, _| window.activate_window())
+        .unwrap();
+    assert_eq!(
+        first_row(cx),
+        "app inactive — gpui caps it at 30 Hz; click the app"
+    );
+
+    cx.update_window(w, |_, window, _| window.activate_window())
+        .unwrap();
+    assert!(!first_row(cx).starts_with("app inactive"));
 }

@@ -11,6 +11,10 @@ All notable changes are documented here. Format follows [Keep a Changelog](https
 - `report` records `machine.gpu` (`name`, `driver`), queried from the OS; `null` with a stderr note when undetected. `compare` refuses a GPU mismatch (`--force` overrides) and only notes when either side lacks it.
 - `doctor` Linux checks: missing Vulkan ICD or loader (warn: gpui falls back to OpenGL), and gpui_platform `x11`/`wayland` features that do not match the session or lack their system libraries (warn). Skipped on other hosts.
 
+### Fixed
+
+- `gpui_benchkit_overlay` reports `app inactive` instead of `FPS 0 idle` when the app window is inactive (clicking the overlay), and shows the RSS trend only after 10 s of history.
+
 ### Changed
 
 - `compare` shows an optional metric (`bytes_per_frame`, input latency, `batches`) present only in NEW as a `new` row with base `—` and a note, instead of an error. It is not gated and does not affect the exit code. A scenario only in NEW is shown the same way instead of being ignored. A metric or scenario only in BASE is still an error.

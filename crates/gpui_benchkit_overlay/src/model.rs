@@ -13,6 +13,12 @@ pub const HISTORY: usize = 240;
 /// Frame budget at 60 Hz, in milliseconds.
 pub const BUDGET_MS: f64 = 16.7;
 
+/// History span required before the RSS trend shows; startup churn swings it wildly.
+pub const TREND_MIN: Duration = Duration::from_secs(10);
+
+/// First row while the app window is inactive.
+const INACTIVE_ROW: &str = "app inactive — gpui caps it at 30 Hz; click the app";
+
 const MIB: f64 = 1024.0 * 1024.0;
 
 /// Primitive counts of the app's last scene.
@@ -55,6 +61,8 @@ pub struct Sample {
     pub allocs: Option<AllocTotals>,
     /// Scene counts, if collected.
     pub scene: Option<SceneCounts>,
+    /// Whether the app window was active; gpui throttles and under-records it otherwise.
+    pub app_active: bool,
 }
 
 /// Ring of recent samples plus allocation bookkeeping.
@@ -100,11 +108,16 @@ impl OverlayModel {
     pub fn graph(&self) -> Vec<Option<f64>> {
         self.samples
             .iter()
-            .map(|s| s.frame.interval_ms.map(|p| p.max))
+            .map(|s| {
+                s.app_active
+                    .then_some(s.frame.interval_ms)
+                    .flatten()
+                    .map(|p| p.max)
+            })
             .collect()
     }
 
-    /// RSS growth in MiB per minute across the history; `None` under two RSS samples.
+    /// RSS growth in MiB per minute across the history; `None` under two RSS samples or [`TREND_MIN`] of history.
     pub fn rss_trend(&self) -> Option<f64> {
         let mut readings = self
             .samples
@@ -120,10 +133,10 @@ impl OverlayModel {
             .take(last_i - first_i)
             .map(|s| s.frame.elapsed)
             .sum();
-        let minutes = elapsed.as_secs_f64() / 60.0;
-        if minutes <= 0.0 {
+        if elapsed < TREND_MIN {
             return None;
         }
+        let minutes = elapsed.as_secs_f64() / 60.0;
         Some((last as f64 - first as f64) / MIB / minutes)
     }
 
@@ -134,6 +147,13 @@ impl OverlayModel {
         };
         let f = &latest.frame;
         let mut rows = Vec::new();
+
+        if !latest.app_active {
+            rows.push(INACTIVE_ROW.to_string());
+            rows.push(frame_split_row(None, None, None));
+            self.push_tail_rows(latest, &mut rows);
+            return rows;
+        }
 
         let (p50, p99, max) = match f.interval_ms {
             Some(p) => (ms(Some(p.p50)), ms(Some(p.p99)), ms(Some(p.max))),
@@ -151,21 +171,17 @@ impl OverlayModel {
             rows.push(format!("{head}   p50 {p50}   p99 {p99}   max {max} ms"));
         }
 
-        rows.push(
-            match (f.after_draw_ms, f.cpu_draw_ms, f.dirty_to_present_ms) {
-                (None, None, None) | (Some(_), _, _) => format!(
-                    "CPU draw {}   wait + GPU + present {}",
-                    ms_unit(f.cpu_draw_ms),
-                    ms_unit(f.after_draw_ms)
-                ),
-                (None, cpu, d2p) => format!(
-                    "CPU draw {}   dirty-to-present {}",
-                    ms_unit(cpu),
-                    ms_unit(d2p)
-                ),
-            },
-        );
+        rows.push(frame_split_row(
+            f.cpu_draw_ms,
+            f.after_draw_ms,
+            f.dirty_to_present_ms,
+        ));
 
+        self.push_tail_rows(latest, &mut rows);
+        rows
+    }
+
+    fn push_tail_rows(&self, latest: &Sample, rows: &mut Vec<String>) {
         if let Some(scene) = &latest.scene {
             rows.push(format!(
                 "quads {}  sprites {}  paths {}  batches {}",
@@ -199,7 +215,21 @@ impl OverlayModel {
                 None => "allocs —/frame (process)".to_string(),
             });
         }
-        rows
+    }
+}
+
+fn frame_split_row(cpu: Option<f64>, after_draw: Option<f64>, d2p: Option<f64>) -> String {
+    match (after_draw, cpu, d2p) {
+        (None, None, None) | (Some(_), _, _) => format!(
+            "CPU draw {}   wait + GPU + present {}",
+            ms_unit(cpu),
+            ms_unit(after_draw)
+        ),
+        (None, cpu, d2p) => format!(
+            "CPU draw {}   dirty-to-present {}",
+            ms_unit(cpu),
+            ms_unit(d2p)
+        ),
     }
 }
 
@@ -262,6 +292,7 @@ mod tests {
             rss: None,
             allocs: None,
             scene: None,
+            app_active: true,
         }
     }
 
@@ -296,6 +327,7 @@ mod tests {
             rss: Some(412 * 1024 * 1024),
             allocs: None,
             scene: Some(scene()),
+            app_active: true,
         });
         assert_eq!(
             m.rows(),
@@ -474,20 +506,91 @@ mod tests {
     #[test]
     fn rss_trend_mb_per_min() {
         let mut m = OverlayModel::new();
-        m.push(Sample {
-            rss: Some(100 << 20),
-            ..sample(tick(1))
-        });
+        let at = |i: u64| {
+            let mut frame = tick(1);
+            frame.elapsed = Duration::from_secs(5);
+            Sample {
+                rss: Some((100 + i) << 20),
+                ..sample(frame)
+            }
+        };
+        m.push(at(0));
         assert_eq!(m.rss_trend(), None);
         for i in 1..5u64 {
+            m.push(at(i));
+        }
+        // 4 MiB over 20 s.
+        let t = m.rss_trend().unwrap();
+        assert!((t - 12.0).abs() < 1e-6, "{t}");
+        assert!(m.rows().iter().any(|r| r == "RSS 104 MB  +12.0 MB/min"));
+    }
+
+    fn trend_samples(secs: &[u64]) -> OverlayModel {
+        let mut m = OverlayModel::new();
+        for (i, secs) in secs.iter().enumerate() {
+            let mut frame = tick(1);
+            frame.elapsed = Duration::from_secs(*secs);
             m.push(Sample {
-                rss: Some((100 + i) << 20),
-                ..sample(tick(1))
+                rss: Some((100 + 10 * i as u64) << 20),
+                ..sample(frame)
             });
         }
-        let t = m.rss_trend().unwrap();
-        assert!((t - 240.0).abs() < 1e-6, "{t}");
-        assert!(m.rows().iter().any(|r| r == "RSS 104 MB  +240.0 MB/min"));
+        m
+    }
+
+    #[test]
+    fn rss_trend_none_under_ten_seconds() {
+        let m = trend_samples(&[1, 4, 5]);
+        assert_eq!(m.rss_trend(), None);
+        assert_eq!(m.rows().last().unwrap(), "RSS 120 MB");
+    }
+
+    #[test]
+    fn rss_trend_appears_after_ten_seconds() {
+        // First sample is the baseline; 11 s of elapsed time follows it.
+        let m = trend_samples(&[1, 5, 6]);
+        // 20 MiB over 11 s.
+        let want = 20.0 / (11.0 / 60.0);
+        assert!((m.rss_trend().unwrap() - want).abs() < 1e-9);
+    }
+
+    #[test]
+    fn inactive_app_warns_and_hides_frame_numbers() {
+        let mut m = OverlayModel::new();
+        m.push(Sample {
+            app_active: false,
+            rss: Some(412 << 20),
+            scene: Some(scene()),
+            ..sample(tick(58))
+        });
+        let rows = m.rows();
+        assert_eq!(
+            rows[0],
+            "app inactive — gpui caps it at 30 Hz; click the app"
+        );
+        assert_eq!(rows[1], "CPU draw —   wait + GPU + present —");
+        assert_eq!(rows[2], "quads 10,412  sprites 380  paths 0  batches 14");
+        assert_eq!(rows[3], "RSS 412 MB");
+        for r in &rows {
+            assert!(
+                !r.contains("FPS") && !r.contains("idle") && !r.contains("redraws"),
+                "{r}"
+            );
+        }
+        assert_eq!(m.graph(), vec![None]);
+    }
+
+    #[test]
+    fn inactive_idle_tick_is_not_reported_idle() {
+        let mut m = OverlayModel::new();
+        let mut f = tick(0);
+        f.fps = None;
+        f.interval_ms = None;
+        m.push(Sample {
+            app_active: false,
+            ..sample(f)
+        });
+        assert!(m.rows()[0].starts_with("app inactive"));
     }
 
     #[test]

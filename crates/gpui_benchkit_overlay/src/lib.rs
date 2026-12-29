@@ -14,4 +14,4 @@ pub use window::{is_open, toggle, ToggleFrameOverlay};
 pub use model::TICK;
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
-pub use window::ticks_for_test;
+pub use window::{rows_for_test, ticks_for_test};

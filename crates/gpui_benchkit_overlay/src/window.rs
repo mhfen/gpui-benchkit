@@ -40,6 +40,8 @@ struct Overlays {
     entries: HashMap<AnyWindowHandle, Entry>,
     #[cfg(feature = "test-support")]
     ticks: HashMap<AnyWindowHandle, u64>,
+    #[cfg(feature = "test-support")]
+    rows: HashMap<AnyWindowHandle, Vec<String>>,
 }
 
 impl Overlays {
@@ -47,6 +49,8 @@ impl Overlays {
         self.entries.remove(&app_window);
         #[cfg(feature = "test-support")]
         self.ticks.remove(&app_window);
+        #[cfg(feature = "test-support")]
+        self.rows.remove(&app_window);
     }
 }
 
@@ -116,6 +120,12 @@ pub fn toggle(app_window: AnyWindowHandle, cx: &mut App) {
 #[cfg(feature = "test-support")]
 pub fn ticks_for_test(app_window: AnyWindowHandle, cx: &App) -> Option<u64> {
     cx.try_global::<Overlays>()?.ticks.get(&app_window).copied()
+}
+
+/// Text rows the overlay last computed for `app_window`; for tests.
+#[cfg(feature = "test-support")]
+pub fn rows_for_test(app_window: AnyWindowHandle, cx: &App) -> Option<Vec<String>> {
+    cx.try_global::<Overlays>()?.rows.get(&app_window).cloned()
 }
 
 /// True while an overlay window exists (or is opening) for `app_window`.
@@ -188,6 +198,7 @@ impl Overlay {
         let read = cx.update_window(self.app_window, |_, app_window, _| {
             (
                 app_window.frame_duration_snapshot(),
+                app_window.is_window_active(),
                 #[cfg(feature = "scene")]
                 read_scene.then(|| {
                     crate::model::SceneCounts::from(&gpui_benchkit::scene::SceneStats::from(
@@ -213,13 +224,14 @@ impl Overlay {
 
         #[cfg(feature = "scene")]
         let (snapshot, scene) = {
-            if read.1.is_some() {
-                self.scene = read.1;
+            if read.2.is_some() {
+                self.scene = read.2;
             }
             (read.0, self.scene.clone())
         };
         #[cfg(not(feature = "scene"))]
         let (snapshot, scene) = (read.0, None);
+        let app_active = read.1;
 
         if let Some(frame) = self.diff.tick(snapshot, elapsed) {
             let rss = rss_bytes();
@@ -231,7 +243,15 @@ impl Overlay {
                 rss,
                 allocs: Some(alloc_totals()),
                 scene,
+                app_active,
             });
+            #[cfg(feature = "test-support")]
+            {
+                let rows = self.model.rows();
+                cx.default_global::<Overlays>()
+                    .rows
+                    .insert(self.app_window, rows);
+            }
             cx.notify();
         }
         true
