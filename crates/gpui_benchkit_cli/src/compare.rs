@@ -324,8 +324,13 @@ fn evaluate(base: &Value, new: &Value, opts: &Options) -> Result<Vec<Row>, Strin
     }
     for (name, new_row) in new_rows.iter().filter(|(n, _)| !base_rows.contains_key(*n)) {
         for metric in METRICS.iter().filter(|m| opts.gpu || !m.gpu_only) {
-            let Some(n) = present(new_row, "NEW", name, metric)? else {
-                continue;
+            let n = if metric.optional {
+                match present(new_row, "NEW", name, metric)? {
+                    Some(n) => n,
+                    None => continue,
+                }
+            } else {
+                required(new_row, "NEW", name, metric, &opts.new)?
             };
             rows.push(Row {
                 scenario: name.clone(),
@@ -799,6 +804,36 @@ mod tests {
             "{md}"
         );
         assert!(md.contains(&format!("\n> {note}\n")), "{md}");
+    }
+
+    #[test]
+    fn scenario_only_in_new_must_have_the_required_metrics() {
+        let with_extra = |extra: Value| {
+            let mut new = simple(10.0);
+            new["scenarios"].as_array_mut().unwrap().push(extra);
+            new
+        };
+        let no_allocs = with_extra(row("extra", 1.0, Value::Null, sourced(0.2)));
+        let err = exec(&simple(10.0), &no_allocs, |_| {}).unwrap_err();
+        assert!(
+            err.contains("Demo/extra") && err.contains("`allocs_per_frame` is null in NEW"),
+            "{err}"
+        );
+
+        let no_gpu = with_extra(row("extra", 1.0, sourced(1.0), Value::Null));
+        assert_eq!(exec(&simple(10.0), &no_gpu, |_| {}), Ok(0));
+        let err = exec(&simple(10.0), &no_gpu, |o| o.gpu = true).unwrap_err();
+        assert!(
+            err.contains("Demo/extra") && err.contains("`gpu_mean_ms` is null in NEW"),
+            "{err}"
+        );
+
+        let empty = with_extra(json!({"group": "Demo", "name": "extra"}));
+        let err = exec(&simple(10.0), &empty, |_| {}).unwrap_err();
+        assert!(
+            err.contains("Demo/extra") && err.contains("`cpu_excl_mean_ms` is null in NEW"),
+            "{err}"
+        );
     }
 
     #[test]
