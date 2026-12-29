@@ -29,7 +29,7 @@ The nightly CI job builds against gpui `main` via `[patch.crates-io]` and flags 
 
 ## Releasing
 
-1. Bump `version` in `[workspace.package]`, the default `cli-version` in `action.yml` and the version in the README's PRs example; add a `COMPATIBILITY.md` row.
+1. Bump `version` in `[workspace.package]`, the `gpui_benchkit` dependency version in `crates/gpui_benchkit_overlay/Cargo.toml` (same number), the default `cli-version` in `action.yml` and the version in the README's PRs example; add a `COMPATIBILITY.md` row.
 2. In `CHANGELOG.md`, rename `Unreleased` to the new version and date, add a fresh `Unreleased`, and update the compare links.
 3. `cargo publish -p gpui_benchkit --dry-run` and the same for `gpui_benchkit_cli` and `gpui_benchkit_overlay`. The overlay dry run fails until the new `gpui_benchkit` is on crates.io (the overlay needs its `scene` feature), so run it after the publish.
 4. Merge, then `cargo publish -p gpui_benchkit`, followed by `cargo publish -p gpui_benchkit_cli` and `cargo publish -p gpui_benchkit_overlay`. The overlay depends on `gpui_benchkit`, so `gpui_benchkit` goes first.

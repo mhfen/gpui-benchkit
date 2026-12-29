@@ -101,7 +101,7 @@ gpui changes that would remove the parsing:
 | `FPS` | Presented frames per second, from the dirty-to-present histogram count. `FPS 0 idle` means the tick presented no frames. |
 | `p50`, `p99`, `max` | Present interval over the tick. gpui records intervals only while the app window animates and is active, so an input-only app shows `—`. Clicking the overlay makes it the key window and blanks them. |
 | `CPU draw` | Mean `Window::draw` duration. |
-| `wait + GPU + present` | Mean dirty-to-present minus mean draw, clamped at 0. It includes the wait between invalidation and draw, so the row is not GPU time. |
+| `wait + GPU + present` | Mean dirty-to-present minus mean draw, clamped at 0. It includes the wait between invalidation and draw, so the row covers more than GPU time. |
 | `quads`, `sprites`, `paths`, `batches` | Primitive and batch counts of the app window's last scene, using the kit's `SceneStats` rules. Shown only with the `scene` feature. |
 | `RSS` | Process resident memory, read every tick (`task_info` on macOS, `/proc/self/statm` on Linux), with a 60 s trend in MB/min once two samples exist. A failed read shows `—` and logs once. |
 | `allocs`, `/frame ... (process)` | Allocations and bytes per presented frame, from `CountingAlloc`. The count covers every thread, hence "(process)". Hidden unless the app installs `CountingAlloc` as its global allocator. |
@@ -115,7 +115,7 @@ The means are used for the split because percentiles of two histograms can't be 
 ### Limits
 
 - Wayland: gpui can't place windows there, so the overlay can open in an awkward spot or get tiled.
-- One overlay per app window. Closing the app window closes its overlay, and `toggle` on a second call closes it.
+- One overlay per app window. Closing the app window closes its overlay, and a `toggle` call once the overlay is open closes it.
 - The overlay is for dev builds. It reports no GPU memory and no input latency.
 
 ## GitHub Action inputs

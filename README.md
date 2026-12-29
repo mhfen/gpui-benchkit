@@ -217,17 +217,40 @@ gpui_benchkit_overlay = { version = "0.3", optional = true }
 static A: gpui_benchkit_overlay::CountingAlloc = gpui_benchkit_overlay::CountingAlloc;
 ```
 
-Bind a key to `ToggleFrameOverlay` and handle it with the app window's handle:
+Bind a key to `ToggleFrameOverlay`. gpui dispatches an action from the focused element, so the root view tracks a focus handle, takes focus at startup and handles the action with the app window's handle:
 
 ```rust
-#[cfg(feature = "dev-overlay")]
-cx.bind_keys([KeyBinding::new("f3", gpui_benchkit_overlay::ToggleFrameOverlay, None)]);
+use gpui::{div, prelude::*, App, Context, FocusHandle, KeyBinding, Window};
 
-// On the root view's element:
+struct Root {
+    focus_handle: FocusHandle,
+}
+
+impl Root {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus_handle = cx.focus_handle();
+        window.focus(&focus_handle, cx);
+        Self { focus_handle }
+    }
+}
+
+impl Render for Root {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let root = div().size_full().track_focus(&self.focus_handle);
+        #[cfg(feature = "dev-overlay")]
+        let root = root.on_action(cx.listener(
+            |_, _: &gpui_benchkit_overlay::ToggleFrameOverlay, window, cx| {
+                gpui_benchkit_overlay::toggle(window.window_handle(), cx);
+            },
+        ));
+        root
+    }
+}
+
 #[cfg(feature = "dev-overlay")]
-let root = root.on_action(cx.listener(|_, _: &gpui_benchkit_overlay::ToggleFrameOverlay, window, cx| {
-    gpui_benchkit_overlay::toggle(window.window_handle(), cx);
-}));
+fn bind_overlay_key(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new("f3", gpui_benchkit_overlay::ToggleFrameOverlay, None)]);
+}
 ```
 
 The `scene` feature adds primitive and batch counts, but it compiles gpui with `bench-support` for the whole dev build and pulls in criterion. [docs/reference.md](docs/reference.md#live-overlay) lists every row and label; the [crate README](crates/gpui_benchkit_overlay/README.md) has the details.

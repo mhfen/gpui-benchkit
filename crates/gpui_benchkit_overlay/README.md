@@ -24,20 +24,43 @@ Install the counting allocator to get allocation rows (a library can't declare a
 static A: gpui_benchkit_overlay::CountingAlloc = gpui_benchkit_overlay::CountingAlloc;
 ```
 
-Bind a key to `ToggleFrameOverlay` and handle it with the app window's handle:
+Bind a key to `ToggleFrameOverlay`. gpui dispatches an action from the focused element, so the root view tracks a focus handle, takes focus at startup and handles the action with the app window's handle:
 
 ```rust
-#[cfg(feature = "dev-overlay")]
-cx.bind_keys([KeyBinding::new("f3", gpui_benchkit_overlay::ToggleFrameOverlay, None)]);
+use gpui::{div, prelude::*, App, Context, FocusHandle, KeyBinding, Window};
 
-// On the root view's element:
+struct Root {
+    focus_handle: FocusHandle,
+}
+
+impl Root {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus_handle = cx.focus_handle();
+        window.focus(&focus_handle, cx);
+        Self { focus_handle }
+    }
+}
+
+impl Render for Root {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let root = div().size_full().track_focus(&self.focus_handle);
+        #[cfg(feature = "dev-overlay")]
+        let root = root.on_action(cx.listener(
+            |_, _: &gpui_benchkit_overlay::ToggleFrameOverlay, window, cx| {
+                gpui_benchkit_overlay::toggle(window.window_handle(), cx);
+            },
+        ));
+        root
+    }
+}
+
 #[cfg(feature = "dev-overlay")]
-let root = root.on_action(cx.listener(|_, _: &gpui_benchkit_overlay::ToggleFrameOverlay, window, cx| {
-    gpui_benchkit_overlay::toggle(window.window_handle(), cx);
-}));
+fn bind_overlay_key(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new("f3", gpui_benchkit_overlay::ToggleFrameOverlay, None)]);
+}
 ```
 
-`toggle` opens the overlay for `app_window`, or closes it when open. `is_open(app_window, cx)` reports which. The overlay window handles `ToggleFrameOverlay` too and closes itself. Run with `cargo run --features dev-overlay`.
+`toggle` opens the overlay for `app_window`, or, once open, closes it. `is_open(app_window, cx)` reports which. The overlay window handles `ToggleFrameOverlay` too and closes itself. Run with `cargo run --features dev-overlay`.
 
 ## Rows
 
@@ -52,7 +75,7 @@ allocs 9.3/frame  1.7 KB/frame (process)
 - **FPS** counts presented frames. `FPS 0 idle` is a valid tick.
 - **p50, p99, max** are present intervals. gpui records them only while the app window animates and is active, so an input-only app shows `—`. Clicking the overlay makes it the key window and blanks them until the app window is active again.
 - **CPU draw** is the mean `Window::draw` duration.
-- **wait + GPU + present** is mean dirty-to-present minus mean draw. It includes the wait between invalidation and draw, so the row is not GPU time.
+- **wait + GPU + present** is mean dirty-to-present minus mean draw. It includes the wait between invalidation and draw, so the row covers more than GPU time.
 - **RSS** is process resident memory. A failed read shows `—`.
 - **allocs, bytes per frame** count every thread (`process`) and appear only when `CountingAlloc` is installed.
 
