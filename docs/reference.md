@@ -1,0 +1,100 @@
+# gpui-benchkit reference
+
+The exact rules behind each check, metric and command. The [README](../README.md) covers setup and the common path.
+
+## Scenario names
+
+A scenario's `ScenarioSpec` group must equal `#[gpui::bench(group = ..)]`, and its name must equal the input's `Display`. `report` finds criterion's data at `group/<input_name>/name` (e.g. `App/n/2000`), so a mismatch fails `report` with "no criterion data". Seeded inputs (`input/seed-N`) add a path level and are unsupported. `ScenarioSpec::new` panics on names with `/`, `..` or `?"*<>:|^`, and on names over 64 bytes.
+
+## Validation
+
+`validate` receives `Validation { stats, phase, window, cx, cadence, inputs }`. It runs once before measurement (`Phase::Pre`) and once after (`Phase::Post`). An `Err` panics with the scenario and check name. A scene with no primitives always fails (`scene_nonempty`).
+
+`stats.batches` and `stats.batches_by_kind` count the draw batches that gpui's `Scene::batches()` yields, which is what the renderers iterate: consecutive primitives of one kind, split per atlas texture for sprites. The count covers scene batches only. Backend extras, e.g. path rasterization passes, are not in it. `check::batches_at_most(stats, max)` fails with the count and a per-kind breakdown.
+
+`frame.exclude.time(|| ...)` subtracts setup work from CPU time, which `report` gives as `cpu_excl_*`.
+
+## Cadence
+
+`.cadence(interval_s, tolerance)` declares how often the app's update tick should advance. Feed the tick from the frame closure with `frame.tick(app.update_tick())`. The first measured tick is a baseline, and the verdict needs `ceil(1 / tolerance)` push intervals. A declared cadence that fails in one invocation panics. `report` refuses a cadence whose merged total is unproven or that the frame closure never fed.
+
+## Inputs
+
+`.inputs(min_response)` declares that the frame closure queues input. `frame.input(e)` and `frame.input_all(es)` queue events from `input::{mouse_move, click, drag, scroll}`. The kit dispatches them after the closure returns, with the root view released. Queued input without the declaration fails `inputs_undeclared`.
+
+`min_response` is the fraction of input frames that must redraw. `report` refuses a scenario whose input never reached a handler that invalidated the window (`input_response`).
+
+`report` gives `input_latency_p50_ms`, `input_latency_p99_ms` and `dispatch_p99_ms`. The latency is work latency: it runs from the start of `dispatch_event` to the end of the present of the frame that shows the result, in an unpaced headless loop with no vsync or OS event delivery. All events of one frame share one sample.
+
+## Frame budget
+
+`.budget_ms(ms)` fails `report` when the p95 of gpui's per-frame `window dirty-to-draw` time is over `ms`. A p95 exactly at budget passes. gpui's histogram covers every observed iteration, including criterion warmup and calibration. `report` still writes `results.json` (`frame_p95_ms`, and `budget` with `budget_ms`, `frame_p95_ms`, `ok`), then exits 1 and names the scenarios over budget. A budget with no `--log`, or a log without the histogram, is refused as unproven. `--test` runs don't enforce budgets.
+
+`cpu_sample_p95_ms` is a different number: the 95th percentile of criterion's per-sample mean frame times. Each sample averages many frames, so slow single frames vanish into the mean.
+
+## Scaling
+
+`.scaling(series, entities)` (`entities > 0`) puts a scenario on a curve with the other scenarios of its group and series. `report` sorts the points by entities and prints the marginal ms per 1k entities of `cpu_excl_mean_ms` for each segment. With three or more points, `report` warns that the series is superlinear when the last slope exceeds the first by `--scaling-factor` (default 1.5), as long as the first slope is positive. The warning leaves the exit code unchanged. `results.json` gets a `scaling` array (`series`, `points`, `slopes_ms_per_1k`, `superlinear`, `factor`). Two scenarios with the same entities in one series are an error.
+
+## report
+
+```
+report [--target DIR] [--lockfile PATH] [--log FILE] [--out FILE] [--allow-mixed] [--no-git] [--scaling-factor F]
+```
+
+`report` merges criterion output, the kit's side files (one JSON file per scenario under `<target>/benchkit/`) and gpui's stderr log into `results.json`.
+
+- gpui's revision comes from `--lockfile`, else the nearest `Cargo.lock` above the current directory.
+- `--target` defaults to `$CARGO_TARGET_DIR`, else `<workspace>/target`. `report` skips side files written for another workspace and counts them in one stderr line. Side files from before the `workspace` key are accepted.
+- `--log` must be the log of the same run: `bench_view` prints a run marker that `report` checks. GPU time and allocations need it. `report` parses only the blocks of the scenarios it reports, so a log with other benches is fine.
+- `report` refuses failed, mixed-run or stale scenarios, unproven cadences or budgets, side files of another schema, and a `BENCH_MEASUREMENT` other than wall time. `--allow-mixed` accepts side files from different runs.
+
+## compare
+
+```
+compare BASE NEW [--threshold PCT=5] [--noise-floor-ms MS=0.05] [--gpu] [--force] [--markdown]
+```
+
+`compare` gates CPU time (with excluded time removed), allocations, `bytes_per_frame`, batches and input latency. GPU time is gated only with `--gpu`. Allocations, bytes and batches ignore the ms noise floor. A metric absent from both files is skipped. A metric present in only one file is an error, so rerun the baseline after an upgrade that adds a metric.
+
+`compare` refuses files from different machines, GPUs or gpui revisions; `--force` overrides. Exit codes: 0 no regression, 1 regression, 2 refused or invalid input. `--markdown` prints a GitHub-flavored table with a one-line verdict. Refusals and invalid options print as a markdown note and still exit 2.
+
+## doctor
+
+```
+doctor [--manifest-path P] [--json] [--verbose]
+```
+
+`doctor` checks the font source (an error on macOS when `font-kit` is off) and gpui features that fail silently. On Linux hosts it also warns about:
+
+- a missing Vulkan driver or loader. gpui then falls back to OpenGL/EGL. `doctor` searches for drivers as the Vulkan loader does and validates each manifest. `--verbose` lists the drivers found.
+- `x11`/`wayland` features that match no session. One enabled backend that matches `$WAYLAND_DISPLAY` or `$DISPLAY` is enough, since XWayland sets `$DISPLAY` in Wayland sessions.
+- missing `pkg-config` libraries that gpui links: `xkbcommon`, `fontconfig`, and `xkbcommon-x11` for `x11`.
+
+Exit codes: 0 ok or warnings, 1 error, 2 cargo failed.
+
+## Machine GPU
+
+`report` asks the OS for the GPU and records it as `machine.gpu` (`{name, driver}`), because gpui 0.3 exposes no adapter info for bench windows. macOS uses `system_profiler SPDisplaysDataType`, where the driver is the Metal family. Linux uses `vulkaninfo --summary` (the first non-CPU device), else `/sys/class/drm` PCI ids and the kernel driver. With several GPUs, the OS answer can differ from the adapter gpui's renderer chose. Failed detection gives `null` and a stderr note, and `compare` then only notes the gap.
+
+The sysfs fallback names the GPU differently (`pci 8086:9a49`) from `vulkaninfo`. Installing or removing `vulkan-tools` on a machine can therefore trip the GPU refusal: install `vulkan-tools` everywhere or pass `--force`.
+
+## Parsed numbers
+
+CPU time, frame counts, primitive counts and excluded time come from criterion and gpui's public API. gpui keeps GPU frame time, allocations and allocated bytes private, so `report` parses them from gpui's stderr bench report and marks them `"source": "stderr"`. One `bench_view` iteration is one frame, so gpui's "per iteration" allocations are per frame.
+
+gpui changes that would remove the parsing:
+
+1. A public GPU-time accessor on `BenchReport`.
+2. A `BenchAppContext` accessor for its report and metrics.
+3. Virtual time through the platform `now()` for bench platforms. Today you pass `VirtualClock` to your view by hand.
+
+## GitHub Action inputs
+
+- `base`, `new`: the two `results.json` paths.
+- `threshold`, `noise-floor-ms`: passed to `compare`.
+- `comment`: `false` writes the job summary only.
+- `cli-version`: defaults to the CLI of the action's release. The action skips the install when `gpui-benchkit --version` already matches.
+- `cli-git-ref`: installs the CLI from a branch, tag or sha of the repo instead, and always reinstalls.
+
+The repo has no floating `v0` tag, because 0.x minor releases break.

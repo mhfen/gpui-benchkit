@@ -2,37 +2,22 @@
 
 [![crates.io](https://img.shields.io/crates/v/gpui_benchkit.svg)](https://crates.io/crates/gpui_benchkit) [![docs.rs](https://docs.rs/gpui_benchkit/badge.svg)](https://docs.rs/gpui_benchkit) [![CI](https://github.com/mhfen/gpui-benchkit/actions/workflows/ci.yml/badge.svg)](https://github.com/mhfen/gpui-benchkit/actions/workflows/ci.yml)
 
-Dev-time performance toolkit for [GPUI](https://github.com/zed-industries/gpui) apps. It wraps gpui's headless bench harness so every number comes with proof its scenario actually ran: a scenario that fails validation panics and writes no numbers.
+gpui-benchkit benchmarks [GPUI](https://github.com/zed-industries/gpui) apps and proves each number came from a scenario that ran. Each scenario checks the rendered scene before and after measurement. A scenario that fails a check panics and writes no numbers, so a blank window or a skipped update can't pass as a fast frame.
 
-- `gpui_benchkit` (library, [docs.rs](https://docs.rs/gpui_benchkit)): `bench_view`, `VirtualClock`, `Excluded`, `check::*`.
-- `gpui-benchkit` (CLI): `report`, `compare`, `doctor`.
-- `skills/gpui-benchkit/SKILL.md`: Claude Code skill for the workflow below.
-
-Depends on gpui from crates.io (`0.3`). Apps that pin gpui by git rev add a `[patch.crates-io]` (below). Requires Rust 1.100+. Tested versions: [COMPATIBILITY.md](COMPATIBILITY.md).
-
-Want the shape of a real app first? Copy [examples/virtual-table](examples/virtual-table): a virtualized, live-updating table benched end to end.
+The kit is a library for your benches (`gpui_benchkit`, [docs.rs](https://docs.rs/gpui_benchkit)) and a CLI (`gpui-benchkit`) that reports and compares results. It needs gpui 0.3 from crates.io and Rust 1.100 or later; [COMPATIBILITY.md](COMPATIBILITY.md) lists tested versions. For a complete app to copy, see [examples/virtual-table](examples/virtual-table). [skills/gpui-benchkit/SKILL.md](skills/gpui-benchkit/SKILL.md) teaches Claude Code the same workflow.
 
 ## Quickstart (demo bench)
 
 ```sh
-git clone <this repo> && cd gpui-benchkit
-mkdir -p target && cargo bench -p gpui_benchkit --features bench --bench demo 2>&1 | tee target/bench.log
+git clone https://github.com/mhfen/gpui-benchkit && cd gpui-benchkit
+mkdir -p target
+cargo bench -p gpui_benchkit --features bench --bench demo 2>&1 | tee target/bench.log
 cargo run -p gpui_benchkit_cli -- report --log target/bench.log
-cargo run -p gpui_benchkit_cli -- compare target/benchkit/results.json target/benchkit/results.json
-cargo run -p gpui_benchkit_cli -- doctor
 ```
 
-The bench writes per-scenario side files to `target/benchkit/`; `report` merges them with criterion output and the gpui stderr log into `target/benchkit/results.json`. Save that file as your baseline and `compare` it against later runs.
+`report` writes `target/benchkit/results.json`. Keep it as a baseline, then run `compare baseline.json target/benchkit/results.json` after each change.
 
-## Install the CLI
-
-```sh
-cargo install gpui_benchkit_cli
-```
-
-This installs the `gpui-benchkit` binary. Run `report`, `compare` and `doctor` from your app's workspace root, where `target/` and `Cargo.lock` live. With a shared or relocated `CARGO_TARGET_DIR`, run from inside the workspace (or pass `--lockfile PATH`) and `--target` defaults to `$CARGO_TARGET_DIR` (where the benches write), else `<lockfile's workspace>/target`. Side files written for other workspaces are skipped; ones from before the `workspace` key are accepted.
-
-## Adding it to your app
+## Add it to your app
 
 ```toml
 [dev-dependencies]
@@ -45,7 +30,13 @@ name = "frame"
 harness = false
 ```
 
-If your app pins gpui by git rev, point the kit at the same gpui, or you get two incompatible copies:
+```sh
+cargo install gpui_benchkit_cli
+```
+
+The `font-kit` feature is required. Without it, text renders blank and tests still pass; `gpui-benchkit doctor` catches it.
+
+If your app pins gpui by git rev, point the kit at the same rev. Otherwise Cargo builds two copies of gpui that don't work together:
 
 ```toml
 [patch.crates-io]
@@ -53,9 +44,9 @@ gpui = { git = "https://github.com/zed-industries/gpui", rev = "<your rev>" }
 gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "<your rev>" }
 ```
 
-For gpui newer than the last kit release, depend on the kit's `master` (`git = "https://github.com/mhfen/gpui-benchkit"`); it tracks gpui `main`.
+For a gpui newer than the latest kit release, depend on the kit's `master` branch, which follows gpui `main`.
 
-`font-kit` is required: without it text renders blank while tests still pass. Because the kit's own `gpui_platform` dependency enables it in your test and bench graphs, benches render text even where your app binary might not; `doctor` flags a feature split.
+A bench builds a view, drives it one frame at a time, and checks the scene:
 
 ```rust
 use gpui::BenchAppContext;
@@ -88,68 +79,45 @@ gpui::bench_group! {
 gpui::bench_main!(benches);
 ```
 
-Naming contract: the spec's group must equal `#[gpui::bench(group = ..)]` and its name the input's `Display` (here `n.to_string()`), because `report` finds criterion's `App/n/2000` data by `group/<input_name>/name`. A mismatch fails `report` with "no criterion data". Seeded inputs (`input/seed-N`) add a path level and are unsupported. Names containing `/`, `..`, `?"*<>:|^` or over 64 bytes panic in `ScenarioSpec::new`.
+The `ScenarioSpec` group must equal the attribute's `group`, and its name must equal the input's `Display`. `report` finds criterion's data by the two names.
 
-`validate` receives a `Validation { stats, phase, window, cx, cadence, inputs }` and runs before (`Phase::Pre`) and after (`Phase::Post`) measurement; `Err` panics with scenario and check name. A scene with no primitives always fails (`scene_nonempty`).
+## Declare what a scenario must prove
 
-`v.stats` also carries `batches` and `batches_by_kind`: the draw batches gpui's `Scene::batches()` yields, which is what the renderers iterate (consecutive primitives of one kind, split per atlas texture for sprites). `check::batches_at_most(stats, max)` fails with the count and per-kind breakdown. It counts scene batches, not GPU calls: backend extras (path rasterization passes, instance-buffer growth) are not included. `report` carries `batches` and `compare` gates it like allocations; a scenario with `batches` in only one of the two results files is an error.
+Each `ScenarioSpec` builder adds a claim that `report` checks:
 
-To prove an update cadence, declare it and feed the app's update tick from the frame closure:
+| Builder | `report` checks that |
+| --- | --- |
+| `.cadence(interval_s, tolerance)` | the app's update tick, fed with `frame.tick(..)`, advanced at the declared interval |
+| `.budget_ms(16.7)` | the p95 frame time stays within budget; otherwise `report` exits 1 |
+| `.inputs(min_response)` | input queued with `frame.input(input::click(p))` made the window redraw; `report` adds input-to-frame latency |
+| `.scaling(series, entities)` | cost per 1k entities stays flat across a series; superlinear growth gets a warning |
 
-```rust
-let spec = ScenarioSpec::new("App", n.to_string()).cadence(1.0 / 6.0, 0.25);
-// in the frame closure: frame.tick(app.update_tick());
-```
+Inside `validate`, `check::batches_at_most(v.stats, max)` bounds draw batches, which are what hurt integrated GPUs. `check::quads_per_entity` catches primitives that gpui splits. To keep setup work out of CPU time, wrap it in `frame.exclude.time(|| ..)`.
 
-The first measured tick is a baseline; the verdict needs `ceil(1 / tolerance)` push intervals. A declared cadence that fails in one invocation panics, and `report` refuses one whose merged total is unproven or never fed.
-
-To measure interaction, declare inputs and queue events from the frame closure; the kit dispatches them after the closure returns, with the root view released:
-
-```rust
-let spec = ScenarioSpec::new("App", "hover").inputs(1.0); // every input frame must redraw
-// in the frame closure:
-frame.input(input::mouse_move(point_over_enemy));
-frame.input_all(input::click(point_over_enemy)); // also input::drag, input::scroll
-```
-
-`report` carries `input_latency_p50_ms`, `input_latency_p99_ms` and `dispatch_p99_ms`, and refuses a scenario whose input never reached a handler that invalidated the window (`input_response`). The latency is work latency, not display latency: from the start of `dispatch_event` to the end of the present of the frame that reflects it, in an unpaced headless loop with no vsync or OS event delivery. Events of one frame share one sample. `compare` gates the input percentiles; a scenario with inputs in only one of the two results files is an error.
-
-To enforce a frame-time budget, declare it with `.budget_ms(16.7)` (60 Hz). `report` fails the run when the p95 of gpui's per-frame `window dirty-to-draw` time exceeds it (exactly at budget passes). That histogram covers all observed iterations, including Criterion warmup and calibration, and is a real per-frame percentile, unlike `cpu_sample_p95_ms`. `report` still writes `results.json` (`frame_p95_ms`, and `budget` with `budget_ms`, `frame_p95_ms`, `ok`) and exits 1 naming the scenarios over budget. A budget with no `--log`, or a log without the histogram, is refused as unproven. `--test` runs do not enforce it.
-
-To see how cost grows with entity count, tag each scenario with `.scaling("canvas", entities)` (`entities > 0`); scenarios of one group and series form a curve. `report` takes each point's `cpu_excl_mean_ms` (mean frame time minus excluded work), sorts by entities, and prints the marginal ms per 1k entities for each consecutive segment to stderr. With three or more points it flags the series superlinear when the last slope exceeds the first by `--scaling-factor` (default 1.5; only when the first slope is positive). This is a warning: the exit code is unchanged. `results.json` gets a `scaling` array (`series`, `points`, `slopes_ms_per_1k`, `superlinear`, `factor`). A single-point series is listed without slopes; two scenarios with the same entities in one series are an error.
-
- Use `frame.exclude.time(|| ...)` to subtract setup work from CPU time (reported as `cpu_excl_*`). See `crates/gpui_benchkit/benches/demo.rs` for a complete example.
+[docs/reference.md](docs/reference.md) gives the exact rules for each check and metric.
 
 ## CLI
 
-| Command | Purpose |
+Run each command from your app's workspace.
+
+| Command | What it does |
 | --- | --- |
-| `report [--target DIR] [--lockfile PATH] [--log FILE] [--out FILE] [--allow-mixed] [--no-git] [--scaling-factor F]` | Merge criterion, side files and the gpui stderr log into `results.json`. gpui's revision comes from `--lockfile`, else the nearest `Cargo.lock` above the current directory (no fallback to the target's parent), and only side files written for that lockfile's workspace are reported; the rest are counted in one stderr line. Refuses failed, mixed-run or stale scenarios, unproven declared cadences or budgets, over-budget scenarios (exit 1, results still written), side files of another schema, and `BENCH_MEASUREMENT` other than wall time. `--log` is needed for GPU time and allocations and must be the log of the same run (`bench_view` prints a run marker that `report` checks). Only blocks for reported scenarios are parsed, so a full log with other benches is fine. |
-| `compare BASE NEW [--threshold PCT=5] [--noise-floor-ms MS=0.05] [--gpu] [--force] [--markdown]` | Gate CPU (excluded time removed), allocations, allocated bytes per frame (`bytes_per_frame`; no noise floor, absent in both files is skipped, in one is an error), batches and input latency. Exit 0 no regression, 1 regression, 2 refused or invalid input. `--markdown` prints a GitHub-flavored table with a one-line verdict header instead of the text table; refusals and invalid options print as a markdown note (stdout) and still exit 2. Verdicts and exit codes are identical. |
-| `doctor [--manifest-path P] [--json] [--verbose]` | Check the font source (error on macOS), gpui features that fail silently, and on Linux hosts the Vulkan ICD (searched as the loader does, manifests validated) and loader (warn: gpui falls back to OpenGL/EGL) and the `x11`/`wayland` features against the session (one enabled backend matching any of `$WAYLAND_DISPLAY`/`$DISPLAY` is enough, since XWayland sets `$DISPLAY` in Wayland sessions) and the `pkg-config` libraries gpui links (`xkbcommon`, `fontconfig`, and `xkbcommon-x11` for `x11`) (warn); other hosts report the Linux checks as skipped. `--verbose` lists the ICDs found. Exit 0 ok or warnings, 1 error, 2 cargo failed. |
+| `report --log FILE` | Merges criterion output and gpui's stderr log into `results.json`. Refuses scenarios that failed or didn't prove a declared claim. |
+| `compare BASE NEW` | Gates CPU time, allocations, bytes per frame, batches and input latency. Exits 1 on a regression past `--threshold` (default 5%), and 2 when the files come from different machines, GPUs or gpui revisions. `--markdown` prints a GitHub table. |
+| `doctor` | Finds gpui setup mistakes that fail silently, e.g. missing `font-kit`. On Linux it also checks the Vulkan driver and the X11/Wayland features. |
 
-`cpu_sample_p95_ms` is the 95th percentile of criterion's per-sample mean frame times. Each sample averages many frames, so it is not a frame-time percentile.
-
-## Parsed vs API-sourced
-
-CPU time, frame counts, primitive counts and excluded time come from criterion and the public API. GPU frame time, allocations and bytes per iteration are parsed from gpui's stderr bench report and marked `"source": "stderr"` in `results.json`, because gpui keeps them private (the `BenchReport` frame snapshot is private, and `BenchAppContext`'s report has no accessor). "Per frame" allocations are gpui's "per iteration": one `bench_view` iteration is one frame.
-
-Upstream follow-ups that would remove the parsing and workarounds:
-
-1. A public GPU-time accessor on `BenchReport`.
-2. A `BenchAppContext` accessor for its report and metrics.
-3. Virtual time through the platform `now()` for bench platforms (today `VirtualClock` is passed to your view by hand).
+`report` reads `Cargo.lock` from the nearest parent directory, and bench output from `$CARGO_TARGET_DIR` or `target/`.
 
 ## PRs
 
-The repo's [`action.yml`](action.yml) runs `compare --markdown`, writes it to the job summary and posts it as one sticky PR comment (updated in place), then fails the step on a regression. Base and head must be benched on the same runner in one job: `compare` refuses different machines and gpui revisions.
+The repo's [GitHub Action](action.yml) posts `compare --markdown` as one PR comment, updates it on each push, and fails the job on a regression. Bench the base and head commits in one job on the same runner, because `compare` refuses results from different machines.
 
 ```yaml
 name: bench
 on: pull_request
 permissions:
   contents: read
-  pull-requests: write # sticky comment
+  pull-requests: write # PR comment
 jobs:
   bench:
     runs-on: macos-latest
@@ -176,35 +144,31 @@ jobs:
           new: ${{ runner.temp }}/new.json
 ```
 
-- Pin the action to a release tag; its default `cli-version` is that release's CLI, so the two stay matched. There is no floating `v0` tag (0.x minors break). Other inputs: `threshold`, `noise-floor-ms`, `comment` (`false` for summary only), `cli-git-ref` (install the CLI from a branch, tag or sha of this repo instead of crates.io).
-- Fork PRs get a read-only token: the result is in the job summary only and the comment step is skipped without failing. The regression still fails the job.
-- Hosted runners are noisy; raise `threshold` or `noise-floor-ms` if you see flapping, or bench on a dedicated runner.
-- The action skips the install when `gpui-benchkit --version` already reports the wanted version, so caching `~/.cargo/bin/gpui-benchkit` is enough to skip the build; any other version is replaced. `cli-git-ref` always reinstalls.
+- Pin the action to a release tag. It installs the CLI from the same release.
+- Hosted runners are noisy. If results flap, raise `threshold` or use a dedicated runner.
+- Fork PRs get a read-only token, so the result goes to the job summary only.
 
 ## Profiling a regression
 
-When `compare` flags a scenario, profile just that scenario. No extra tooling ships with the kit; use any sampling profiler.
+When `compare` flags a scenario, run the scenario alone under a sampling profiler:
 
 ```sh
-# Debug symbols in the bench build; prints the bench executable's path.
+# Build with debug symbols; prints the bench executable's path.
 CARGO_PROFILE_BENCH_DEBUG=true cargo bench --bench <bench> --no-run
-# Criterion IDs are Group/scenario/name; list them with:
+# List scenario IDs (Group/scenario/name).
 <exe> --bench --list
-# Run one scenario for 10 s, no statistics; a scratch target dir keeps its side files out of `report`.
+# Run one scenario for 10 s. The scratch target dir keeps the run out of `report`.
 CARGO_TARGET_DIR="$(mktemp -d)" samply record <exe> --bench --profile-time 10 'Group/scenario/name'
 ```
 
-- [samply](https://github.com/mstange/samply) (macOS, Linux) opens the profile in Firefox Profiler. On Linux it needs `kernel.perf_event_paranoid` at 1 or lower.
-- macOS without samply: `xcrun xctrace record --template 'Time Profiler' --launch -- <exe> --bench --profile-time 10 '<id>'`.
-- Linux without samply: `perf record -g -- <exe> --bench --profile-time 10 '<id>'`.
+[samply](https://github.com/mstange/samply) works on macOS and Linux. On Linux it needs `kernel.perf_event_paranoid` at 1 or lower. Instead of samply, macOS can use `xcrun xctrace record --template 'Time Profiler' --launch -- <exe> ...` and Linux can use `perf record -g -- <exe> ...`.
 
 ## Limitations
 
-- macOS and Linux are both tested in CI. Linux runs the benches headless on software Vulkan (lavapipe); on Ubuntu install `mesa-vulkan-drivers` and a font package such as `fonts-dejavu-core`. No display server is needed.
-- Pinned to one gpui revision; see [COMPATIBILITY.md](COMPATIBILITY.md).
-- GPU time is only as good as gpui's bench report; it is not gated unless `compare --gpu`.
-- `machine.gpu` (`{name, driver}`) is queried from the OS by `report`, not from the bench: gpui 0.3 exposes no adapter info for bench windows. macOS uses `system_profiler SPDisplaysDataType` (driver is the Metal family); Linux uses `vulkaninfo --summary` (first non-CPU device, else the first), else `/sys/class/drm` PCI ids and kernel driver. With several GPUs (or a software adapter next to a real one) it can differ from the adapter gpui's renderer chose. If detection fails, `machine.gpu` is `null` with a stderr note. `compare` refuses a differing `machine.gpu` (`--force` overrides) and only notes when either side lacks it. The sysfs fallback (no `vulkaninfo`) yields a different `name` format (`pci 8086:9a49`) than `vulkaninfo`, so installing or removing `vulkan-tools` on a machine can trip the GPU refusal: use `--force` or install `vulkan-tools` everywhere.
-- Headless harness: no input, no real vsync, no display scaling effects.
+- Benches run in a headless loop with no vsync and no OS input delivery.
+- gpui keeps GPU time and allocations private, so `report` parses them from gpui's stderr. `compare` gates GPU time only with `--gpu`.
+- `report` asks the OS for the GPU, because gpui 0.3 doesn't say which adapter rendered. On a machine with several GPUs, it can name the wrong one.
+- On Linux, benches need a Vulkan driver (`mesa-vulkan-drivers` for headless CI) and a font package, e.g. `fonts-dejavu-core`. They need no display server.
 
 ## License
 
