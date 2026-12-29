@@ -561,16 +561,20 @@ mod tests {
         }
     }
 
-    fn synthetic_underline(x: f32) -> gpui::Underline {
+    // Shadow's fields match across gpui 0.3.0 and main; Underline's do not.
+    fn synthetic_shadow(x: f32) -> gpui::Shadow {
         let q = synthetic_quad(x);
-        gpui::Underline {
+        gpui::Shadow {
             order: q.order,
-            pad: 0,
+            blur_radius: gpui::ScaledPixels(1.),
             bounds: q.bounds,
+            corner_radii: Default::default(),
             content_mask: q.content_mask,
             color: Default::default(),
-            thickness: gpui::ScaledPixels(1.),
-            wavy: Default::default(),
+            shape_bounds: q.bounds,
+            shape_corner_radii: Default::default(),
+            inset: Default::default(),
+            pad: 0,
         }
     }
 
@@ -591,14 +595,14 @@ mod tests {
     fn interleaved_kinds_split_batches() {
         let mut scene = gpui::Scene::default();
         scene.insert_primitive(synthetic_quad(0.));
-        scene.insert_primitive(synthetic_underline(0.));
+        scene.insert_primitive(synthetic_shadow(0.));
         scene.insert_primitive(synthetic_quad(0.));
         scene.finish();
         let stats = SceneStats::from(&scene);
         assert_eq!(stats.batches, 3);
         assert_eq!(
             stats.batches_by_kind,
-            BTreeMap::from([("quads", 2), ("underlines", 1)])
+            BTreeMap::from([("quads", 2), ("shadows", 1)])
         );
     }
 
