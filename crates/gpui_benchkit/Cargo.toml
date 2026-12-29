@@ -11,7 +11,8 @@ keywords.workspace = true
 categories.workspace = true
 
 [features]
-bench = ["gpui/bench-support", "dep:gpui_platform", "gpui_platform/bench-support"]
+scene = ["gpui/bench-support"]
+bench = ["scene", "gpui/bench-support", "dep:gpui_platform", "gpui_platform/bench-support"]
 
 [dependencies]
 gpui.workspace = true

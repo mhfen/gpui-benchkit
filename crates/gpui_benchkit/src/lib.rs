@@ -18,6 +18,10 @@ pub mod input;
 pub(crate) mod json;
 /// Per-scenario side files consumed by the report CLI.
 pub mod record;
+/// Primitive and batch counts of a rendered scene.
+#[cfg(feature = "scene")]
+#[cfg_attr(docsrs, doc(cfg(feature = "scene")))]
+pub mod scene;
 /// Headless view benchmarks with scene validation.
 #[cfg(feature = "bench")]
 #[cfg_attr(docsrs, doc(cfg(feature = "bench")))]

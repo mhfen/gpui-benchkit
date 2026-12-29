@@ -29,10 +29,10 @@ pub fn at_least(actual: u64, target: u64, percent: u32) -> bool {
 }
 
 /// Runtime hint for gpui#1205: an entity that splits into many quads costs far more than it looks.
-#[cfg(feature = "bench")]
-#[cfg_attr(docsrs, doc(cfg(feature = "bench")))]
+#[cfg(feature = "scene")]
+#[cfg_attr(docsrs, doc(cfg(feature = "scene")))]
 pub fn quads_per_entity(
-    stats: &crate::view::SceneStats,
+    stats: &crate::scene::SceneStats,
     entities: u64,
     max: f32,
 ) -> Result<(), String> {
@@ -48,9 +48,9 @@ pub fn quads_per_entity(
 }
 
 /// Fails when the scene needs more than `max` draw batches; batch count is what hurts integrated GPUs.
-#[cfg(feature = "bench")]
-#[cfg_attr(docsrs, doc(cfg(feature = "bench")))]
-pub fn batches_at_most(stats: &crate::view::SceneStats, max: u64) -> Result<(), String> {
+#[cfg(feature = "scene")]
+#[cfg_attr(docsrs, doc(cfg(feature = "scene")))]
+pub fn batches_at_most(stats: &crate::scene::SceneStats, max: u64) -> Result<(), String> {
     if stats.batches <= max {
         return Ok(());
     }

@@ -6,6 +6,7 @@ All notable changes are documented here. Format follows [Keep a Changelog](https
 
 ### Added
 
+- `scene` feature: `SceneStats` and batch checks without the headless platform.
 - `report` records `machine.gpu` (`name`, `driver`), queried from the OS; `null` with a stderr note when undetected. `compare` refuses a GPU mismatch (`--force` overrides) and only notes when either side lacks it.
 - `doctor` Linux checks: missing Vulkan ICD or loader (warn: gpui falls back to OpenGL), and gpui_platform `x11`/`wayland` features that do not match the session or lack their system libraries (warn). Skipped on other hosts.
 
