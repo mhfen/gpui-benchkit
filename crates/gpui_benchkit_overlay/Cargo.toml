@@ -12,6 +12,8 @@ categories.workspace = true
 
 [features]
 scene = ["dep:gpui_benchkit"]
+# Test hooks used by this crate's own integration tests; not part of the API.
+test-support = []
 
 [dependencies]
 gpui = { workspace = true, features = ["profiler"] }
@@ -20,3 +22,4 @@ gpui_benchkit = { path = "../gpui_benchkit", version = "0.3.0", default-features
 [dev-dependencies]
 hdrhistogram = "7.6"
 gpui = { workspace = true, features = ["profiler", "test-support"] }
+gpui_benchkit_overlay = { path = ".", features = ["test-support"] }

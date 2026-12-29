@@ -1,8 +1,8 @@
 use gpui::{
-    div, AnyWindowHandle, AppContext as _, Context, IntoElement, Render, Styled, TestAppContext,
-    Window,
+    div, AnyWindowHandle, AppContext as _, Context, FocusHandle, InteractiveElement as _,
+    IntoElement, Render, Styled, TestAppContext, Window,
 };
-use gpui_benchkit_overlay::{is_open, model::TICK, ticks_for_test, toggle, ToggleFrameOverlay};
+use gpui_benchkit_overlay::{is_open, ticks_for_test, toggle, ToggleFrameOverlay, TICK};
 
 struct Root;
 
@@ -129,4 +129,45 @@ fn overlay_action_closes_it_and_toggle_reopens(cx: &mut TestAppContext) {
     assert_eq!(cx.windows().len(), 1);
     do_toggle(cx, w);
     assert_eq!(cx.windows().len(), 2);
+}
+
+struct ActionRoot {
+    focus: FocusHandle,
+}
+
+impl Render for ActionRoot {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|_, _: &ToggleFrameOverlay, window, cx| {
+                toggle(window.window_handle(), cx);
+            }))
+    }
+}
+
+#[gpui::test]
+fn toggle_from_inside_app_window_action(cx: &mut TestAppContext) {
+    let w: AnyWindowHandle = *cx.add_window(|window, cx| {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        ActionRoot { focus }
+    });
+    let dispatch = |cx: &mut TestAppContext| {
+        cx.update_window(w, |_, window, cx| {
+            window.dispatch_action(Box::new(ToggleFrameOverlay), cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    cx.update_window(w, |_, window, _| window.refresh())
+        .unwrap();
+    cx.run_until_parked();
+
+    dispatch(cx);
+    assert!(cx.update(|cx| is_open(w, cx)));
+    assert_eq!(cx.windows().len(), 2);
+    dispatch(cx);
+    assert!(!cx.update(|cx| is_open(w, cx)));
+    assert_eq!(cx.windows().len(), 1);
 }

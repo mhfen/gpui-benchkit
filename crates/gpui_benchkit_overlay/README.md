@@ -77,7 +77,7 @@ allocs 9.3/frame  1.7 KB/frame (process)
 - **CPU draw** is the mean `Window::draw` duration.
 - **wait + GPU + present** is mean dirty-to-present minus mean draw. It includes the wait between invalidation and draw, so the row covers more than GPU time.
 - **RSS** is process resident memory. A failed read shows `—`.
-- **allocs, bytes per frame** count every thread (`process`) and appear only when `CountingAlloc` is installed.
+- **allocs, bytes per frame** count every thread (`process`) and appear only when `CountingAlloc` is installed. The count includes the overlay's own allocations, made at 4 Hz.
 
 The graph shows the per-tick present-interval max for the last 60 s, with a line at 16.7 ms.
 

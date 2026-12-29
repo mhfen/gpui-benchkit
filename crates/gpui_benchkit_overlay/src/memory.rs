@@ -56,11 +56,11 @@ fn platform_rss() -> Option<u64> {
     const SC_PAGESIZE: i32 = 30;
 
     extern "C" {
-        fn sysconf(name: i32) -> i64;
+        fn sysconf(name: i32) -> std::os::raw::c_long;
     }
 
     // SAFETY: `sysconf` has no preconditions.
-    let page = u64::try_from(unsafe { sysconf(SC_PAGESIZE) }).ok()?;
+    let page = u64::try_from(i64::from(unsafe { sysconf(SC_PAGESIZE) })).ok()?;
     parse_statm(&std::fs::read_to_string("/proc/self/statm").ok()?, page)
 }
 
@@ -146,6 +146,7 @@ mod tests {
         assert_eq!(parse_statm("a b", 4096), None);
     }
 
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn rss_reads_on_this_os() {
         let n = rss_bytes().expect("rss available");

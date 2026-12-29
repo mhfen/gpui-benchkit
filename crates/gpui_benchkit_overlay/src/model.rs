@@ -113,7 +113,17 @@ impl OverlayModel {
             .filter_map(|(i, s)| s.rss.map(|r| (i, r)));
         let (first_i, first) = readings.next()?;
         let (last_i, last) = readings.next_back()?;
-        let minutes = (last_i - first_i) as f64 * TICK.as_secs_f64() / 60.0;
+        let elapsed: Duration = self
+            .samples
+            .iter()
+            .skip(first_i + 1)
+            .take(last_i - first_i)
+            .map(|s| s.frame.elapsed)
+            .sum();
+        let minutes = elapsed.as_secs_f64() / 60.0;
+        if minutes <= 0.0 {
+            return None;
+        }
         Some((last as f64 - first as f64) / MIB / minutes)
     }
 
@@ -132,10 +142,8 @@ impl OverlayModel {
                 Some(p) => (ms(Some(p.p50)), ms(Some(p.p99)), ms(Some(p.max))),
                 None => (ms(None), ms(None), ms(None)),
             };
-            rows.push(format!(
-                "FPS {:.0}   p50 {p50}   p99 {p99}   max {max} ms",
-                f.fps
-            ));
+            let fps = f.fps.map_or("—".to_string(), |v| format!("{v:.0}"));
+            rows.push(format!("FPS {fps}   p50 {p50}   p99 {p99}   max {max} ms"));
         }
 
         rows.push(format!(
@@ -219,7 +227,8 @@ mod tests {
     fn tick(presented: u64) -> FrameTick {
         FrameTick {
             presented,
-            fps: presented as f64 * 4.0,
+            elapsed: TICK,
+            fps: Some(presented as f64 * 4.0),
             interval_ms: Some(Percentiles {
                 p50: 16.6,
                 p99: 24.1,
@@ -264,7 +273,7 @@ mod tests {
     fn rows_match_layout() {
         let mut m = OverlayModel::new();
         let mut frame = tick(58);
-        frame.fps = 58.0;
+        frame.fps = Some(58.0);
         m.push(Sample {
             frame,
             rss: Some(412 * 1024 * 1024),
@@ -287,7 +296,8 @@ mod tests {
         let mut m = OverlayModel::new();
         m.push(sample(FrameTick {
             presented: 0,
-            fps: 0.0,
+            elapsed: TICK,
+            fps: Some(0.0),
             interval_ms: None,
             cpu_draw_ms: None,
             after_draw_ms: None,
@@ -302,7 +312,7 @@ mod tests {
     fn missing_interval_prints_dashes() {
         let mut m = OverlayModel::new();
         let mut f = tick(2);
-        f.fps = 8.0;
+        f.fps = Some(8.0);
         f.interval_ms = None;
         m.push(sample(f));
         assert_eq!(m.rows()[0], "FPS 8   p50 —   p99 —   max — ms");
@@ -364,6 +374,21 @@ mod tests {
         idle.interval_ms = None;
         m.push(sample(idle));
         assert_eq!(m.graph(), vec![Some(31.0), None]);
+    }
+
+    #[test]
+    fn rss_trend_uses_real_elapsed_time() {
+        let mut m = OverlayModel::new();
+        for i in 0..2u64 {
+            let mut frame = tick(1);
+            frame.elapsed = Duration::from_secs(30);
+            m.push(Sample {
+                rss: Some((100 + 10 * i) << 20),
+                ..sample(frame)
+            });
+        }
+        // 10 MiB over the second sample's 30 s.
+        assert!((m.rss_trend().unwrap() - 20.0).abs() < 1e-9);
     }
 
     #[test]

@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use gpui::{
     div, point, px, rgb, size, AnyWindowHandle, App, AppContext as _, Bounds, Context, FocusHandle,
@@ -25,6 +26,9 @@ const WIDTH: f32 = 360.0;
 const HEIGHT: f32 = 260.0;
 const MARGIN: f32 = 12.0;
 const GRAPH_H: f32 = 48.0;
+// A 100k-quad scene costs about 2 ms to count in a debug build, so scene counts refresh at 1 Hz.
+#[cfg(feature = "scene")]
+const SCENE_EVERY: u64 = 4;
 
 enum Entry {
     Opening(#[allow(dead_code)] Task<()>),
@@ -34,13 +38,25 @@ enum Entry {
 #[derive(Default)]
 struct Overlays {
     entries: HashMap<AnyWindowHandle, Entry>,
+    #[cfg(feature = "test-support")]
     ticks: HashMap<AnyWindowHandle, u64>,
+}
+
+impl Overlays {
+    fn forget(&mut self, app_window: AnyWindowHandle) {
+        self.entries.remove(&app_window);
+        #[cfg(feature = "test-support")]
+        self.ticks.remove(&app_window);
+    }
 }
 
 impl Global for Overlays {}
 
 /// Opens the overlay for `app_window`, or closes it if already open.
-/// A call while the overlay is still opening does nothing.
+///
+/// Safe to call from inside the app window's own update (e.g. an action handler): the
+/// app window is read later, from a spawned task. A call while the overlay is still
+/// opening does nothing.
 pub fn toggle(app_window: AnyWindowHandle, cx: &mut App) {
     match cx.default_global::<Overlays>().entries.get(&app_window) {
         // A pending open can't be cancelled safely, so a second call is a no-op.
@@ -56,33 +72,38 @@ pub fn toggle(app_window: AnyWindowHandle, cx: &mut App) {
         }
         None => {}
     }
-    let Ok(bounds) = cx.update_window(app_window, |_, window, _| window.bounds()) else {
-        return;
-    };
-    let options = WindowOptions {
-        kind: WindowKind::PopUp,
-        focus: false,
-        show: true,
-        window_bounds: Some(WindowBounds::Windowed(overlay_bounds(bounds))),
-        ..Default::default()
-    };
-    let open = cx.open_window(options, move |window, cx| {
-        cx.new(|cx| Overlay::new(app_window, window, cx))
-    });
     let task = cx.spawn(async move |cx| {
-        let result = open.await;
+        let open = cx.update(|cx| {
+            let bounds = cx
+                .update_window(app_window, |_, window, _| window.bounds())
+                .ok()?;
+            let options = WindowOptions {
+                kind: WindowKind::PopUp,
+                focus: false,
+                show: true,
+                window_bounds: Some(WindowBounds::Windowed(overlay_bounds(bounds))),
+                ..Default::default()
+            };
+            Some(cx.open_window(options, move |window, cx| {
+                cx.new(|cx| Overlay::new(app_window, window, cx))
+            }))
+        });
+        let handle = match open {
+            Some(open) => open
+                .await
+                .inspect_err(|err| eprintln!("gpui_benchkit_overlay: open failed: {err}"))
+                .ok(),
+            None => None,
+        };
         cx.update(|cx| {
             let overlays = cx.default_global::<Overlays>();
-            match result {
-                Ok(handle) => {
+            match handle {
+                Some(handle) => {
                     overlays
                         .entries
                         .insert(app_window, Entry::Open(handle.into()));
                 }
-                Err(err) => {
-                    overlays.entries.remove(&app_window);
-                    eprintln!("gpui_benchkit_overlay: open failed: {err}");
-                }
+                None => overlays.forget(app_window),
             }
         });
     });
@@ -92,7 +113,7 @@ pub fn toggle(app_window: AnyWindowHandle, cx: &mut App) {
 }
 
 /// Ticks that read `app_window` through the production path; for tests.
-#[doc(hidden)]
+#[cfg(feature = "test-support")]
 pub fn ticks_for_test(app_window: AnyWindowHandle, cx: &App) -> Option<u64> {
     cx.try_global::<Overlays>()?.ticks.get(&app_window).copied()
 }
@@ -127,6 +148,10 @@ struct Overlay {
     model: OverlayModel,
     diff: FrameDiff,
     focus: FocusHandle,
+    last_tick: Instant,
+    ticks: u64,
+    #[cfg(feature = "scene")]
+    scene: Option<crate::model::SceneCounts>,
     _tick: Task<()>,
 }
 
@@ -148,39 +173,55 @@ impl Overlay {
             focus,
             model: OverlayModel::new(),
             diff: FrameDiff::new(),
+            last_tick: cx.background_executor().now(),
+            ticks: 0,
+            #[cfg(feature = "scene")]
+            scene: None,
             _tick: tick,
         }
     }
 
     /// Returns false when the overlay has closed itself.
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        #[cfg(feature = "scene")]
+        let read_scene = self.ticks.is_multiple_of(SCENE_EVERY);
         let read = cx.update_window(self.app_window, |_, app_window, _| {
             (
                 app_window.frame_duration_snapshot(),
                 #[cfg(feature = "scene")]
-                crate::model::SceneCounts::from(&gpui_benchkit::scene::SceneStats::from(
-                    app_window.rendered_scene(),
-                )),
+                read_scene.then(|| {
+                    crate::model::SceneCounts::from(&gpui_benchkit::scene::SceneStats::from(
+                        app_window.rendered_scene(),
+                    ))
+                }),
             )
         });
-        if read.is_ok() {
-            *cx.default_global::<Overlays>()
-                .ticks
-                .entry(self.app_window)
-                .or_default() += 1;
-        }
         let Ok(read) = read else {
-            let app_window = self.app_window;
-            cx.default_global::<Overlays>().entries.remove(&app_window);
+            cx.default_global::<Overlays>().forget(self.app_window);
             window.remove_window();
             return false;
         };
+        #[cfg(feature = "test-support")]
+        {
+            let ticks = &mut cx.default_global::<Overlays>().ticks;
+            *ticks.entry(self.app_window).or_default() += 1;
+        }
+        self.ticks += 1;
+        let now = cx.background_executor().now();
+        let elapsed = now.saturating_duration_since(self.last_tick);
+        self.last_tick = now;
+
         #[cfg(feature = "scene")]
-        let (snapshot, scene) = (read.0, Some(read.1));
+        let (snapshot, scene) = {
+            if read.1.is_some() {
+                self.scene = read.1;
+            }
+            (read.0, self.scene.clone())
+        };
         #[cfg(not(feature = "scene"))]
         let (snapshot, scene) = (read.0, None);
 
-        if let Some(frame) = self.diff.tick(snapshot, TICK) {
+        if let Some(frame) = self.diff.tick(snapshot, elapsed) {
             let rss = rss_bytes();
             if rss.is_none() {
                 warn_rss_once();

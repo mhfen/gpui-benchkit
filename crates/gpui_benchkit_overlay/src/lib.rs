@@ -1,18 +1,17 @@
 //! Dev-only live frame overlay for GPUI apps.
 #![warn(missing_docs)]
 
-/// Per-tick frame statistics from gpui profiler snapshots.
-pub mod frames;
-
-/// Process RSS sampling and a counting allocator.
-pub mod memory;
-
-/// Rolling sample history and text rows.
-pub mod model;
+mod frames;
+mod memory;
+mod model;
+mod window;
 
 pub use memory::{alloc_totals, rss_bytes, AllocTotals, CountingAlloc};
+pub use window::{is_open, toggle, ToggleFrameOverlay};
 
-/// The floating overlay window.
-pub mod window;
-
-pub use window::{is_open, ticks_for_test, toggle, ToggleFrameOverlay};
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub use model::TICK;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub use window::ticks_for_test;

@@ -20,8 +20,10 @@ pub struct Percentiles {
 pub struct FrameTick {
     /// Frames presented during the tick.
     pub presented: u64,
-    /// Presented frames per second.
-    pub fps: f64,
+    /// Real time the tick covers.
+    pub elapsed: Duration,
+    /// Presented frames per second; `None` when the tick is too short to divide by.
+    pub fps: Option<f64>,
     /// Present-interval percentiles; `None` without interval samples.
     pub interval_ms: Option<Percentiles>,
     /// Mean `Window::draw` duration.
@@ -49,7 +51,7 @@ impl FrameDiff {
         Self::default()
     }
 
-    /// Returns stats for samples added since the previous call.
+    /// Returns stats for samples added since the previous call, `tick` being the real time between them.
     ///
     /// `None` on the first call and after a counter reset, which becomes the new baseline.
     pub fn tick(&mut self, now: FrameDurationSnapshot, tick: Duration) -> Option<FrameTick> {
@@ -59,6 +61,7 @@ impl FrameDiff {
 }
 
 const NS_PER_MS: f64 = 1_000_000.0;
+const MIN_ELAPSED: Duration = Duration::from_millis(1);
 
 // Histogram<u64> is never named: hdrhistogram is a dev-dependency only.
 macro_rules! delta {
@@ -98,7 +101,8 @@ fn compute(
     let presented = d2p.len();
     Some(FrameTick {
         presented,
-        fps: presented as f64 / tick.as_secs_f64(),
+        elapsed: tick,
+        fps: (tick >= MIN_ELAPSED).then(|| presented as f64 / tick.as_secs_f64()),
         interval_ms,
         cpu_draw_ms,
         after_draw_ms,
@@ -160,7 +164,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(t.presented, 15);
-        assert_eq!(t.fps, 60.0);
+        assert_eq!(t.fps, Some(60.0));
         assert!((t.cpu_draw_ms.unwrap() - 8.0).abs() < 0.1);
         assert!((t.after_draw_ms.unwrap() - 4.0).abs() < 0.1);
         assert!((t.interval_ms.unwrap().p50 - 16.6).abs() < 0.1);
@@ -173,7 +177,7 @@ mod tests {
         d.tick(s.clone(), TICK);
         let t = d.tick(s, TICK).unwrap();
         assert!(t.is_idle());
-        assert_eq!(t.fps, 0.0);
+        assert_eq!(t.fps, Some(0.0));
         assert_eq!(
             (t.interval_ms, t.cpu_draw_ms, t.after_draw_ms),
             (None, None, None)
@@ -185,7 +189,7 @@ mod tests {
         let mut d = FrameDiff::new();
         d.tick(snap(&[], &[], &[]), TICK);
         let t = d.tick(snap(&[(10.0, 3)], &[(4.0, 3)], &[]), TICK).unwrap();
-        assert_eq!(t.fps, 12.0);
+        assert_eq!(t.fps, Some(12.0));
         assert_eq!(t.interval_ms, None);
     }
 
@@ -204,5 +208,30 @@ mod tests {
         assert_eq!(d.tick(snap(&[(5.0, 2)], &[(5.0, 2)], &[]), TICK), None);
         let t = d.tick(snap(&[(5.0, 5)], &[(5.0, 5)], &[]), TICK).unwrap();
         assert_eq!(t.presented, 3);
+    }
+
+    #[test]
+    fn fps_uses_real_elapsed_time() {
+        let mut d = FrameDiff::new();
+        d.tick(snap(&[], &[], &[]), TICK);
+        let t = d
+            .tick(
+                snap(&[(10.0, 30)], &[(4.0, 30)], &[]),
+                Duration::from_millis(500),
+            )
+            .unwrap();
+        assert_eq!(t.fps, Some(60.0));
+        assert_eq!(t.elapsed, Duration::from_millis(500));
+    }
+
+    #[test]
+    fn zero_elapsed_gives_no_fps() {
+        let mut d = FrameDiff::new();
+        d.tick(snap(&[], &[], &[]), TICK);
+        let t = d
+            .tick(snap(&[(10.0, 3)], &[(4.0, 3)], &[]), Duration::ZERO)
+            .unwrap();
+        assert_eq!(t.presented, 3);
+        assert_eq!(t.fps, None);
     }
 }

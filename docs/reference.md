@@ -104,13 +104,15 @@ gpui changes that would remove the parsing:
 | `wait + GPU + present` | Mean dirty-to-present minus mean draw, clamped at 0. It includes the wait between invalidation and draw, so the row covers more than GPU time. |
 | `quads`, `sprites`, `paths`, `batches` | Primitive and batch counts of the app window's last scene, using the kit's `SceneStats` rules. Shown only with the `scene` feature. |
 | `RSS` | Process resident memory, read every tick (`task_info` on macOS, `/proc/self/statm` on Linux), with a 60 s trend in MB/min once two samples exist. A failed read shows `—` and logs once. |
-| `allocs`, `/frame ... (process)` | Allocations and bytes per presented frame, from `CountingAlloc`. The count covers every thread, hence "(process)". Hidden unless the app installs `CountingAlloc` as its global allocator. |
+| `allocs`, `/frame ... (process)` | Allocations and bytes per presented frame, from `CountingAlloc`. The count covers every thread, hence "(process)". Hidden unless the app installs `CountingAlloc` as its global allocator. The count includes the overlay's own allocations, made at 4 Hz. |
 
 The means are used for the split because percentiles of two histograms can't be subtracted.
 
 ### `scene` feature
 
 `scene` is off by default. Cargo unifies features, so enabling it compiles gpui with `bench-support` for the whole dev build, including the measured window, and pulls in criterion. Without it, `cargo tree -p gpui_benchkit_overlay -e normal` contains no criterion and the scene row is hidden.
+
+Counting a scene of 100,000 quads took about 2 ms in a debug build, on the app's main thread, so the overlay counts once a second and shows the last count in between.
 
 ### Limits
 
