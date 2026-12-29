@@ -23,6 +23,36 @@ cp target/benchkit/results.json baseline.json
 cargo run -p gpui_benchkit_cli -- compare baseline.json target/benchkit/results.json
 ```
 
+### Sample output
+
+Each scenario in `results.json` lists the checks it passed next to its numbers. Values marked `"source": "stderr"` come from gpui's bench log:
+
+```json
+{
+  "group": "Demo",
+  "name": "plain-2000",
+  "frames": 4543,
+  "cpu_excl_mean_ms": 0.5688,
+  "frame_p95_ms": { "source": "stderr", "value": 0.574 },
+  "allocs_per_frame": { "source": "stderr", "value": 9.102 },
+  "bytes_per_frame": { "source": "stderr", "value": 1695.0 },
+  "batches": 1,
+  "checks": ["scene_nonempty", "validate_pre", "validate_post", "cadence"]
+}
+```
+
+`compare` prints one row per scenario and metric. Two runs of the demo on an M1 MacBook Pro, trimmed:
+
+```text
+scenario                         metric                     base          new     delta  verdict
+Demo/plain-2000                  cpu_excl_mean_ms         0.5688       0.5648     -0.7%  ok
+Demo/plain-2000                  batches                  1.0000       1.0000     +0.0%  ok
+Demo/rounded-2000                cpu_excl_mean_ms         2.7044       2.7049     +0.0%  ok
+DemoInput/hover-click            input_latency_p99_ms       0.2262       0.2373     +4.9%  ok
+```
+
+The rounded quads cost about 5× the plain ones for the same 2,000 entities: gpui splits each rounded quad into five, so the scene holds 10,000 quads.
+
 ## Add it to your app
 
 ```toml
