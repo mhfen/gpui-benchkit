@@ -89,7 +89,8 @@ impl OverlayModel {
                 self.allocator_seen = true;
             }
             if let Some(base) = self.alloc_baseline {
-                if s.frame.frames() > 0 {
+                // gpui drops throttled frames' samples while inactive, so frames undercount.
+                if s.app_active && s.frame.frames() > 0 {
                     let n = s.frame.frames() as f64;
                     let count = totals.count.saturating_sub(base.count) as f64;
                     let bytes = totals.bytes.saturating_sub(base.bytes) as f64;
@@ -578,6 +579,23 @@ mod tests {
             );
         }
         assert_eq!(m.graph(), vec![None]);
+    }
+
+    #[test]
+    fn inactive_tick_hides_per_frame_allocs_and_next_tick_uses_own_delta() {
+        let mut m = OverlayModel::new();
+        m.push(with_allocs(10, 1_000, 100_000));
+        m.push(Sample {
+            app_active: false,
+            ..with_allocs(1, 2_000, 200_000)
+        });
+        assert_eq!(m.rows().last().unwrap(), "allocs —/frame (process)");
+        m.push(with_allocs(10, 2_100, 210_000));
+        // 100 allocations over 10 frames, not the inactive tick's 1,000.
+        assert_eq!(
+            m.rows().last().unwrap(),
+            "allocs 10.0/frame  1000.0 B/frame (process)"
+        );
     }
 
     #[test]
