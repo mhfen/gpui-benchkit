@@ -243,7 +243,7 @@ mod tests {
             presented,
             intervals: presented,
             elapsed: TICK,
-            fps: (presented > 0).then(|| presented as f64 * 4.0),
+            fps: (presented > 0).then_some(presented as f64 * 4.0),
             redraw_rate: None,
             interval_ms: Some(Percentiles {
                 p50: 16.6,
