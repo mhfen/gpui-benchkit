@@ -58,7 +58,7 @@ compare BASE NEW [--threshold PCT=5] [--noise-floor-ms MS=0.05] [--gpu] [--force
 
 `compare` always gates `cpu_excl_mean_ms` (CPU time with excluded work removed) and `allocs_per_frame`, and gates `gpu_mean_ms` with `--gpu`. Both files need the gated metrics, so run `report` with `--log`: allocations and GPU time come from the log. Allocations, bytes and batches ignore the ms noise floor.
 
-The optional metrics are `bytes_per_frame`, `batches` and the input latencies. `compare` skips an optional metric absent from both files. A metric present in only one file is an error, so rerun the baseline after an upgrade that adds a metric.
+The optional metrics are `bytes_per_frame`, `batches` and the input latencies. `compare` skips an optional metric absent from both files. An optional metric only in NEW, and a scenario only in NEW, print as `new` rows with base and delta `—` plus a note. `compare` never gates them and the exit code ignores them, so an upgrade that adds a metric does not need a fresh baseline. A metric or scenario only in BASE is an error, because data was lost.
 
 `compare` refuses files from different machines, GPUs or gpui revisions; `--force` overrides. Exit codes: 0 no regression, 1 regression, 2 refused or invalid input. `--markdown` prints a GitHub-flavored table with a one-line verdict. Refusals and invalid options print as a markdown note and still exit 2.
 

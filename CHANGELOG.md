@@ -9,6 +9,10 @@ All notable changes are documented here. Format follows [Keep a Changelog](https
 - `report` records `machine.gpu` (`name`, `driver`), queried from the OS; `null` with a stderr note when undetected. `compare` refuses a GPU mismatch (`--force` overrides) and only notes when either side lacks it.
 - `doctor` Linux checks: missing Vulkan ICD or loader (warn: gpui falls back to OpenGL), and gpui_platform `x11`/`wayland` features that do not match the session or lack their system libraries (warn). Skipped on other hosts.
 
+### Changed
+
+- `compare` shows an optional metric (`bytes_per_frame`, input latency, `batches`) present only in NEW as a `new` row with base `—` and a note, instead of an error. It is not gated and does not affect the exit code. A scenario only in NEW is shown the same way instead of being ignored. A metric or scenario only in BASE is still an error.
+
 ## [0.3.0] - 2026-12-28
 
 `report` reads 0.2 side files, but `compare` refuses a 0.2 baseline (no `batches`) against 0.3 results: rerun baselines with 0.3.

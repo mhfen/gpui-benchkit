@@ -35,7 +35,7 @@ struct Metric {
     key: &'static str,
     is_ms: bool,
     gpu_only: bool,
-    /// Null in both documents skips the metric; null in only one is an error.
+    /// Null in both documents skips the metric; null only in NEW is an error, only in BASE is shown as new.
     optional: bool,
     /// Must be a non-negative integer, as `report` writes it.
     count: bool,
@@ -105,9 +105,12 @@ const METRICS: [Metric; 7] = [
 struct Row {
     scenario: String,
     metric: &'static str,
-    base: f64,
+    /// None when the baseline predates the metric; such a row is shown, never gated.
+    base: Option<f64>,
     new: f64,
     regressed: bool,
+    /// The whole scenario is missing from BASE.
+    new_scenario: bool,
 }
 
 fn load(path: &Path) -> Result<Value, String> {
@@ -271,37 +274,37 @@ fn evaluate(base: &Value, new: &Value, opts: &Options) -> Result<Vec<Row>, Strin
             .ok_or_else(|| format!("scenario {name} is in BASE but missing from NEW"))?;
         for metric in METRICS.iter().filter(|m| opts.gpu || !m.gpu_only) {
             if metric.optional {
-                let present = |row: &Value, side: &str| {
-                    let value = if metric.count {
-                        count_value(row, metric.key)
-                    } else if metric.non_negative {
-                        non_negative_value(row, metric.key)
-                    } else {
-                        metric_value(row, metric.key)
-                    };
-                    value.map_err(|e| format!("{name}: {side} {e}"))
-                };
-                let (b, n) = (present(base_row, "BASE")?, present(new_row, "NEW")?);
+                let (b, n) = (
+                    present(base_row, "BASE", name, metric)?,
+                    present(new_row, "NEW", name, metric)?,
+                );
                 match (b, n) {
                     (None, None) => continue,
                     (Some(b), Some(n)) => {
                         rows.push(Row {
                             scenario: name.clone(),
                             metric: metric.key,
-                            base: b,
+                            base: Some(b),
                             new: n,
                             regressed: regressed(b, n, metric, opts),
+                            new_scenario: false,
                         });
                         continue;
                     }
-                    (b, _) => {
-                        let (has, lacks) = if b.is_some() {
-                            ("BASE", "NEW")
-                        } else {
-                            ("NEW", "BASE")
-                        };
+                    (None, Some(n)) => {
+                        rows.push(Row {
+                            scenario: name.clone(),
+                            metric: metric.key,
+                            base: None,
+                            new: n,
+                            regressed: false,
+                            new_scenario: false,
+                        });
+                        continue;
+                    }
+                    (Some(_), None) => {
                         return Err(format!(
-                            "{name}: `{}` is in {has} but not {lacks}; the two runs recorded different data",
+                            "{name}: `{}` is in BASE but not NEW; the two runs recorded different data",
                             metric.key
                         ));
                     }
@@ -312,16 +315,85 @@ fn evaluate(base: &Value, new: &Value, opts: &Options) -> Result<Vec<Row>, Strin
             rows.push(Row {
                 scenario: name.clone(),
                 metric: metric.key,
-                base: b,
+                base: Some(b),
                 new: n,
                 regressed: regressed(b, n, metric, opts),
+                new_scenario: false,
+            });
+        }
+    }
+    for (name, new_row) in new_rows.iter().filter(|(n, _)| !base_rows.contains_key(*n)) {
+        for metric in METRICS.iter().filter(|m| opts.gpu || !m.gpu_only) {
+            let Some(n) = present(new_row, "NEW", name, metric)? else {
+                continue;
+            };
+            rows.push(Row {
+                scenario: name.clone(),
+                metric: metric.key,
+                base: None,
+                new: n,
+                regressed: false,
+                new_scenario: true,
             });
         }
     }
     Ok(rows)
 }
 
-fn delta_pct(base: f64, new: f64) -> String {
+fn present(
+    row: &Value,
+    side: &str,
+    scenario: &str,
+    metric: &Metric,
+) -> Result<Option<f64>, String> {
+    let value = if metric.count {
+        count_value(row, metric.key)
+    } else if metric.non_negative {
+        non_negative_value(row, metric.key)
+    } else {
+        metric_value(row, metric.key)
+    };
+    value.map_err(|e| format!("{scenario}: {side} {e}"))
+}
+
+/// Notes for scenarios and metrics that only NEW has.
+fn new_metric_notes(rows: &[Row]) -> Vec<String> {
+    let mut scenarios: Vec<&str> = rows
+        .iter()
+        .filter(|r| r.new_scenario)
+        .map(|r| r.scenario.as_str())
+        .collect();
+    scenarios.dedup();
+    let mut notes = Vec::new();
+    if !scenarios.is_empty() {
+        notes.push(format!(
+            "{} scenario(s) new in NEW; not gated until the baseline has them.",
+            scenarios.len()
+        ));
+    }
+    notes.extend(METRICS.iter().filter_map(|m| {
+        let n = rows
+            .iter()
+            .filter(|r| r.metric == m.key && r.base.is_none() && !r.new_scenario)
+            .count();
+        (n > 0).then(|| {
+            format!(
+                "`{}` is new in NEW for {n} scenario(s); not gated until the baseline has it.",
+                m.key
+            )
+        })
+    }));
+    notes
+}
+
+fn base_cell(base: Option<f64>) -> String {
+    base.map_or("—".into(), |b| format!("{b:.4}"))
+}
+
+fn delta_pct(base: Option<f64>, new: f64) -> String {
+    let Some(base) = base else {
+        return "—".into();
+    };
     if base == 0.0 {
         return if new == 0.0 {
             "0.0%".into()
@@ -338,15 +410,23 @@ fn table(rows: &[Row]) -> String {
         "scenario", "metric", "base", "new", "delta"
     );
     for r in rows {
+        let verdict = match (r.regressed, r.base) {
+            (true, _) => "REGRESSION",
+            (false, None) => "new",
+            (false, Some(_)) => "ok",
+        };
         out.push_str(&format!(
-            "{:<32} {:<18} {:>12.4} {:>12.4} {:>9}  {}\n",
+            "{:<32} {:<18} {:>12} {:>12.4} {:>9}  {}\n",
             r.scenario,
             r.metric,
-            r.base,
+            base_cell(r.base),
             r.new,
             delta_pct(r.base, r.new),
-            if r.regressed { "REGRESSION" } else { "ok" }
+            verdict
         ));
+    }
+    for note in new_metric_notes(rows) {
+        out.push_str(&format!("note: {note}\n"));
     }
     out
 }
@@ -387,22 +467,27 @@ fn markdown(rows: &[Row], opts: &Options, gpu_note: Option<&str>) -> String {
     out.push_str("| scenario | metric | base | new | delta | verdict |\n");
     out.push_str("| --- | --- | ---: | ---: | ---: | --- |\n");
     for r in rows {
-        let verdict = if r.regressed {
-            "❌ **regression**"
-        } else {
-            "ok"
+        let verdict = match (r.regressed, r.base) {
+            (true, _) => "❌ **regression**",
+            (false, None) => "🆕 new",
+            (false, Some(_)) => "ok",
         };
         out.push_str(&format!(
-            "| {} | `{}` | {:.4} | {:.4} | {} | {} |\n",
+            "| {} | `{}` | {} | {:.4} | {} | {} |\n",
             escape_md(&r.scenario),
             r.metric,
-            r.base,
+            base_cell(r.base),
             r.new,
             delta_pct(r.base, r.new),
             verdict
         ));
     }
-    for note in markdown_notes(opts).into_iter().chain(gpu_note) {
+    let notes = markdown_notes(opts)
+        .into_iter()
+        .map(String::from)
+        .chain(new_metric_notes(rows))
+        .chain(gpu_note.map(String::from));
+    for note in notes {
         out.push_str(&format!("\n> {note}\n"));
     }
     out
@@ -537,12 +622,42 @@ mod tests {
     }
 
     #[test]
-    fn compare_skips_input_metrics_absent_in_both_and_errors_on_one() {
+    fn compare_skips_input_metrics_absent_in_both_and_errors_on_base_only() {
         assert_eq!(exec(&simple(10.0), &simple(10.0), |_| {}), Ok(0));
         let err = exec(&with_input(simple(10.0), 1.0, 2.0), &simple(10.0), |_| {}).unwrap_err();
         assert!(
             err.contains("input_latency_p50_ms") && err.contains("in BASE but not NEW"),
             "{err}"
+        );
+    }
+
+    fn run_on_disk(base: &Value, new: &Value, markdown: bool) -> (String, Result<i32, String>) {
+        let dir = temp("out");
+        fs::write(dir.join("base.json"), base.to_string()).unwrap();
+        fs::write(dir.join("new.json"), new.to_string()).unwrap();
+        let mut o = Options::new(dir.join("base.json"), dir.join("new.json"));
+        o.markdown = markdown;
+        execute(&o)
+    }
+
+    #[test]
+    fn compare_shows_input_latency_only_in_new_as_new() {
+        let (out, code) = run_on_disk(
+            &simple(10.0),
+            &with_input(simple(10.0), 900.0, 999.0),
+            false,
+        );
+        assert_eq!(code, Ok(0));
+        for key in ["input_latency_p50_ms", "input_latency_p99_ms"] {
+            let line = out
+                .lines()
+                .find(|l| l.contains(key) && l.contains("Demo/a"))
+                .unwrap();
+            assert!(line.contains('—') && line.ends_with("new"), "{line}");
+        }
+        assert!(
+            out.contains("note: `input_latency_p50_ms` is new in NEW for 1 scenario(s); not gated until the baseline has it."),
+            "{out}"
         );
     }
 
@@ -579,10 +694,125 @@ mod tests {
     }
 
     #[test]
-    fn compare_errors_when_batches_are_in_one_file_only() {
-        let err = exec(&simple(10.0), &with_batches(simple(10.0), 20), |_| {}).unwrap_err();
+    fn compare_errors_when_batches_are_in_base_only() {
+        for new in [simple(10.0), with_batches_null(simple(10.0))] {
+            let err = exec(&with_batches(simple(10.0), 20), &new, |_| {}).unwrap_err();
+            assert!(
+                err.contains("`batches`") && err.contains("in BASE but not NEW"),
+                "{err}"
+            );
+        }
+    }
+
+    fn with_batches_null(mut doc: Value) -> Value {
+        doc["scenarios"][0]["batches"] = Value::Null;
+        doc
+    }
+
+    #[test]
+    fn compare_shows_batches_only_in_new_without_gating() {
+        for base in [simple(10.0), with_batches_null(simple(10.0))] {
+            let new = with_batches(simple(10.0), 1_000_000);
+            assert_eq!(exec(&base, &new, |_| {}), Ok(0));
+            let (out, code) = run_on_disk(&base, &new, false);
+            assert_eq!(code, Ok(0));
+            let line = out.lines().find(|l| l.contains("batches")).unwrap();
+            assert!(
+                line.contains("Demo/a") && line.contains("1000000.0000") && line.contains('—'),
+                "{line}"
+            );
+            assert!(line.ends_with("  new"), "{line}");
+            assert!(
+                out.ends_with("note: `batches` is new in NEW for 1 scenario(s); not gated until the baseline has it.\n"),
+                "{out}"
+            );
+            assert!(!out.contains("REGRESSION"), "{out}");
+        }
+    }
+
+    #[test]
+    fn markdown_shows_new_metric_row_and_note() {
+        let new = with_batches(simple(10.0), 1_000_000);
+        let (out, code) = run_on_disk(&simple(10.0), &new, true);
+        assert_eq!(code, Ok(0));
+        assert!(out.starts_with("### ✅ no regressions"), "{out}");
         assert!(
-            err.contains("`batches`") && err.contains("in NEW but not BASE"),
+            out.contains("| Demo/a | `batches` | — | 1000000.0000 | — | 🆕 new |"),
+            "{out}"
+        );
+        assert!(
+            out.contains("\n> `batches` is new in NEW for 1 scenario(s); not gated until the baseline has it.\n"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn new_metric_note_counts_scenarios_and_keeps_other_gating() {
+        let base = doc(vec![
+            row("a", 10.0, sourced(7.0), sourced(0.2)),
+            row("b", 10.0, sourced(7.0), sourced(0.2)),
+            row("c", 10.0, sourced(7.0), sourced(0.2)),
+        ]);
+        let mut new = base.clone();
+        for i in [0, 1] {
+            new["scenarios"][i]["batches"] = json!(5);
+        }
+        new["scenarios"][2]["cpu_excl_mean_ms"] = json!(20.0);
+        let (out, code) = run_on_disk(&base, &new, false);
+        assert_eq!(code, Ok(1));
+        assert!(
+            out.contains("`batches` is new in NEW for 2 scenario(s)"),
+            "{out}"
+        );
+        assert_eq!(out.matches("is new in NEW").count(), 1, "{out}");
+    }
+
+    #[test]
+    fn scenario_only_in_new_is_shown_as_new_and_never_gated() {
+        let note = "2 scenario(s) new in NEW; not gated until the baseline has them.";
+        let mut new = simple(10.0);
+        let scenarios = new["scenarios"].as_array_mut().unwrap();
+        let mut extra = row("extra", 9999.0, sourced(7e6), sourced(0.2));
+        extra["batches"] = json!(5_000_000);
+        scenarios.push(extra);
+        scenarios.push(row("extra2", 1.0, sourced(1.0), sourced(0.2)));
+        let (out, code) = run_on_disk(&simple(10.0), &new, false);
+        assert_eq!(code, Ok(0));
+        for metric in ["cpu_excl_mean_ms", "allocs_per_frame", "batches"] {
+            let line = out
+                .lines()
+                .find(|l| l.contains("Demo/extra ") && l.contains(metric))
+                .unwrap_or_else(|| panic!("{metric}: {out}"));
+            assert!(line.contains('—') && line.ends_with("  new"), "{line}");
+        }
+        assert!(
+            !out.contains("REGRESSION") && !out.contains("gpu_mean_ms"),
+            "{out}"
+        );
+        assert_eq!(out.matches("note: ").count(), 1, "{out}");
+        assert!(out.ends_with(&format!("note: {note}\n")), "{out}");
+        let (md, code) = run_on_disk(&simple(10.0), &new, true);
+        assert_eq!(code, Ok(0));
+        assert!(md.starts_with("### ✅ no regressions"), "{md}");
+        assert!(
+            md.contains("| Demo/extra | `cpu_excl_mean_ms` | — | 9999.0000 | — | 🆕 new |"),
+            "{md}"
+        );
+        assert!(md.contains(&format!("\n> {note}\n")), "{md}");
+    }
+
+    #[test]
+    fn scenario_only_in_base_still_errors() {
+        let mut base = simple(10.0);
+        base["scenarios"].as_array_mut().unwrap().push(row(
+            "gone",
+            1.0,
+            sourced(1.0),
+            sourced(0.2),
+        ));
+        let err = exec(&base, &simple(10.0), |_| {}).unwrap_err();
+        assert!(
+            err.contains("Demo/gone") && err.contains("missing from NEW"),
             "{err}"
         );
     }
@@ -609,22 +839,23 @@ mod tests {
     }
 
     #[test]
-    fn compare_skips_bytes_absent_in_both_and_errors_on_one() {
+    fn compare_skips_bytes_absent_in_both_errors_on_base_only_and_shows_new_only() {
         let with = with_bytes(simple(10.0), sourced(1000.0));
         let null = with_bytes(simple(10.0), Value::Null);
         assert_eq!(exec(&null, &simple(10.0), |_| {}), Ok(0));
-        for (base, new, has, lacks) in [
-            (&with, &simple(10.0), "BASE", "NEW"),
-            (&simple(10.0), &with, "NEW", "BASE"),
-            (&with, &null, "BASE", "NEW"),
-        ] {
+        for (base, new) in [(&with, &simple(10.0)), (&with, &null)] {
             let err = exec(base, new, |_| {}).unwrap_err();
             assert!(
-                err.contains("`bytes_per_frame` is in")
-                    && err.contains(&format!("in {has} but not {lacks}")),
+                err.contains("`bytes_per_frame` is in BASE but not NEW"),
                 "{err}"
             );
         }
+        let (out, code) = run_on_disk(&simple(10.0), &with, false);
+        assert_eq!(code, Ok(0));
+        assert!(
+            out.contains("`bytes_per_frame` is new in NEW for 1 scenario(s)"),
+            "{out}"
+        );
     }
 
     #[test]
