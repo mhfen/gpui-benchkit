@@ -17,7 +17,7 @@ pub const BUDGET_MS: f64 = 16.7;
 pub const TREND_MIN: Duration = Duration::from_secs(10);
 
 /// First row while the app window is inactive.
-const INACTIVE_ROW: &str = "app inactive — gpui caps it at 30 Hz; click the app";
+const INACTIVE_ROW: &str = "app inactive — click the app to resume frame stats";
 
 const MIB: f64 = 1024.0 * 1024.0;
 
@@ -567,7 +567,7 @@ mod tests {
         let rows = m.rows();
         assert_eq!(
             rows[0],
-            "app inactive — gpui caps it at 30 Hz; click the app"
+            "app inactive — click the app to resume frame stats"
         );
         assert_eq!(rows[1], "CPU draw —   wait + GPU + present —");
         assert_eq!(rows[2], "quads 10,412  sprites 380  paths 0  batches 14");

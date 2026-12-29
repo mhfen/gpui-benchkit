@@ -13,7 +13,7 @@ All notable changes are documented here. Format follows [Keep a Changelog](https
 
 ### Fixed
 
-- `gpui_benchkit_overlay` reports `app inactive` instead of `FPS 0 idle` when the app window is inactive (clicking the overlay), and shows the RSS trend only after 10 s of history.
+- `gpui_benchkit_overlay` reports `app inactive` instead of `FPS 0 idle` when the app window is inactive (clicking the overlay). gpui throttles an inactive window, by default to 30 Hz (`WindowOptions::inactive_frame_interval`), and stops recording intervals. The RSS trend now shows only after 10 s of history.
 
 ### Changed
 

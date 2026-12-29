@@ -197,7 +197,7 @@ fn inactive_app_window_is_flagged(cx: &mut TestAppContext) {
         .unwrap();
     assert_eq!(
         first_row(cx),
-        "app inactive — gpui caps it at 30 Hz; click the app"
+        "app inactive — click the app to resume frame stats"
     );
 
     cx.update_window(w, |_, window, _| window.activate_window())

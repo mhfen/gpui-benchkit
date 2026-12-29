@@ -72,7 +72,7 @@ RSS 412 MB  +3.1 MB/min
 allocs 9.3/frame  1.7 KB/frame (process)
 ```
 
-- **FPS** is 1000 divided by the mean present interval, so GPU-only animation frames count. Without interval samples the row reads `redraws N/s` (dirty-to-present samples per second). `FPS 0 idle` means neither kind of sample arrived, and is a valid tick. Clicking the overlay makes the app window inactive; gpui then caps it at 30 Hz, and the first row reads `app inactive — gpui caps it at 30 Hz; click the app` with `—` for the frame and CPU rows.
+- **FPS** is 1000 divided by the mean present interval, so GPU-only animation frames count. Without interval samples the row reads `redraws N/s` (dirty-to-present samples per second). `FPS 0 idle` means neither kind of sample arrived, and is a valid tick. Clicking the overlay makes the app window inactive; gpui then throttles it (by default to 30 Hz, via `WindowOptions::inactive_frame_interval`, which apps can change) and stops recording intervals. The first row reads `app inactive — click the app to resume frame stats` with `—` for the frame and CPU rows.
 - **p50, p99, max** are present intervals. gpui records them only while the app window animates and is active, so an input-only app shows `—`. Clicking the overlay makes it the key window and blanks them until the app window is active again.
 - **CPU draw** is the mean `Window::draw` duration.
 - **wait + GPU + present** is mean dirty-to-present minus mean draw. It shows only when the tick has as many draws as dirty-to-present samples; otherwise the row shows `CPU draw` and `dirty-to-present` as two separate means. It includes the wait between invalidation and draw, so the row covers more than GPU time.
