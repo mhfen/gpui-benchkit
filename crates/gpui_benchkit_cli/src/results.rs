@@ -369,11 +369,13 @@ mod tests {
         std::fs::create_dir_all(root.join("card0-HDMI-A-1")).unwrap();
         std::fs::write(dev.join("vendor"), "0x8086\n").unwrap();
         std::fs::write(dev.join("device"), "0x9a49\n").unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink("../../../bus/pci/drivers/i915", dev.join("driver")).unwrap();
         let gpu = drm_gpu(&root).unwrap();
+        let driver = if cfg!(unix) { "i915" } else { "unknown" };
         assert_eq!(
             (gpu.name.as_str(), gpu.driver.as_str()),
-            ("pci 8086:9a49", "i915")
+            ("pci 8086:9a49", driver)
         );
         std::fs::remove_dir_all(&root).unwrap();
     }

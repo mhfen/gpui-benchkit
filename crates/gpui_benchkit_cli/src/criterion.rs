@@ -166,7 +166,11 @@ pub(crate) mod tests {
         write_criterion(&root, "Demo", "a", "s", 1.0);
         write_criterion(&root, "Demo", "b", "s", 1.0);
         let err = read(&root, "Demo", "s").unwrap_err();
-        assert!(err.contains("ambiguous") && err.contains("/a/s/new") && err.contains("/b/s/new"));
+        for input in ["a", "b"] {
+            let path = root.join("Demo").join(input).join("s").join("new");
+            assert!(err.contains(path.to_string_lossy().as_ref()), "{err}");
+        }
+        assert!(err.contains("ambiguous"), "{err}");
         let err = read(&root, "Demo", "nope").unwrap_err();
         assert!(err.contains("no criterion data"), "{err}");
         assert!(err.contains("`Display`"), "{err}");

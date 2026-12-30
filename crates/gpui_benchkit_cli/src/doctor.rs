@@ -1218,8 +1218,13 @@ mod tests {
         find_icds(probe)
             .manifests
             .iter()
-            .map(|m| m.display().to_string())
+            .map(|m| fixture_path(m.to_string_lossy().as_ref()))
             .collect()
+    }
+
+    // The fake Linux paths are displayed using the test host's separator.
+    fn fixture_path(text: &str) -> String {
+        text.replace(std::path::MAIN_SEPARATOR, "/")
     }
 
     #[test]
@@ -1232,12 +1237,10 @@ mod tests {
         );
         let icd = verbose.iter().find(|f| f.id == "vulkan-icd").unwrap();
         assert!(icd.message.contains("lavapipe"), "{}", icd.message);
-        assert!(icd
-            .message
-            .contains("/usr/share/vulkan/icd.d/lvp_icd.x86_64.json"));
+        assert!(fixture_path(&icd.message).contains("/usr/share/vulkan/icd.d/lvp_icd.x86_64.json"));
         assert!(!icd.message.contains("README"));
         let loader = verbose.iter().find(|f| f.id == "vulkan-loader").unwrap();
-        assert!(loader.message.contains(LOADER));
+        assert!(fixture_path(&loader.message).contains(LOADER));
     }
 
     #[test]
@@ -1279,7 +1282,7 @@ mod tests {
         let probe = FakeProbe::default().env("HOME", "/home/u");
         let dirs: Vec<String> = default_icd_dirs(&probe)
             .iter()
-            .map(|d| d.display().to_string())
+            .map(|d| fixture_path(d.to_string_lossy().as_ref()))
             .collect();
         assert_eq!(
             dirs,
@@ -1304,7 +1307,7 @@ mod tests {
             .env("XDG_DATA_DIRS", "/d1:/d2");
         let dirs: Vec<String> = default_icd_dirs(&probe)
             .iter()
-            .map(|d| d.display().to_string())
+            .map(|d| fixture_path(d.to_string_lossy().as_ref()))
             .collect();
         assert_eq!(
             dirs,
@@ -1533,9 +1536,7 @@ mod tests {
         );
         let findings = vulkan_findings(&probe, false);
         assert!(
-            findings[0]
-                .message
-                .contains("could not read /usr/share/vulkan/icd.d"),
+            fixture_path(&findings[0].message).contains("could not read /usr/share/vulkan/icd.d"),
             "{findings:?}"
         );
     }
