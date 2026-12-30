@@ -4,6 +4,10 @@ All notable changes are documented here. Format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Fixed
+
+- The overlay shows process resident memory on Windows using the current working set.
+
 ## [0.4.0] - 2026-12-29
 
 ### Added

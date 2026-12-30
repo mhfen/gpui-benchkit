@@ -64,7 +64,48 @@ fn platform_rss() -> Option<u64> {
     parse_statm(&std::fs::read_to_string("/proc/self/statm").ok()?, page)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(target_os = "windows")]
+fn platform_rss() -> Option<u64> {
+    use std::ffi::c_void;
+
+    // Matches PROCESS_MEMORY_COUNTERS in psapi.h (two DWORDs, then SIZE_T fields).
+    #[repr(C)]
+    #[derive(Default)]
+    struct ProcessMemoryCounters {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        fn K32GetProcessMemoryInfo(
+            process: *mut c_void,
+            counters: *mut ProcessMemoryCounters,
+            size: u32,
+        ) -> i32;
+    }
+
+    let size = std::mem::size_of::<ProcessMemoryCounters>() as u32;
+    let mut counters = ProcessMemoryCounters {
+        cb: size,
+        ..ProcessMemoryCounters::default()
+    };
+    // SAFETY: the pseudo-handle identifies this process, and `counters` is a writable
+    // buffer with the Win32 layout and the supplied size.
+    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, size) };
+    (ok != 0).then_some(counters.working_set_size as u64)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 fn platform_rss() -> Option<u64> {
     None
 }
@@ -146,10 +187,24 @@ mod tests {
         assert_eq!(parse_statm("a b", 4096), None);
     }
 
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     #[test]
     fn rss_reads_on_this_os() {
         let n = rss_bytes().expect("rss available");
         assert!(n > 1_000_000, "{n}");
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn rss_increases_when_memory_is_committed() {
+        const MIB: usize = 1024 * 1024;
+        let before = rss_bytes().expect("Windows working set before allocation");
+        let buffer = vec![0xA5_u8; 64 * MIB];
+        // A nonzero fill touches the pages. Keep them alive through the sample.
+        std::hint::black_box(&buffer);
+        let after = rss_bytes().expect("Windows working set after allocation");
+        drop(buffer);
+
+        assert!(after >= before + (32 * MIB) as u64, "{before} -> {after}");
     }
 }
