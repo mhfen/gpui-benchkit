@@ -126,6 +126,8 @@ jobs:
   nightly-upstream:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
+    env:
+      RUSTFLAGS: --cfg gpui_main
     steps:
       - uses: actions/checkout@v7
       - name: Point gpui at upstream main

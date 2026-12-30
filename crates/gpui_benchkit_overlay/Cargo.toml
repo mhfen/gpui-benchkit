@@ -23,3 +23,6 @@ gpui_benchkit = { path = "../gpui_benchkit", version = "0.4.0", default-features
 hdrhistogram = "7.6"
 gpui = { workspace = true, features = ["profiler", "test-support"] }
 gpui_benchkit_overlay = { path = ".", features = ["test-support"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(gpui_main)'] }

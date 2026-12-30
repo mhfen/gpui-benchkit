@@ -2,9 +2,19 @@ use gpui::{
     div, AnyWindowHandle, AppContext as _, Context, FocusHandle, InteractiveElement as _,
     IntoElement, Render, Styled, TestAppContext, Window,
 };
+use std::time::Duration;
+
 use gpui_benchkit_overlay::{
     is_open, rows_for_test, ticks_for_test, toggle, ToggleFrameOverlay, TICK,
 };
+
+// gpui main moved `advance_clock` onto `TestAppContext`; the nightly job sets `--cfg gpui_main`.
+fn advance(cx: &mut TestAppContext, by: Duration) {
+    #[cfg(gpui_main)]
+    cx.advance_clock(by);
+    #[cfg(not(gpui_main))]
+    cx.executor().advance_clock(by);
+}
 
 struct Root;
 
@@ -55,7 +65,7 @@ fn closes_with_app_window(cx: &mut TestAppContext) {
     cx.update_window(w, |_, window, _| window.remove_window())
         .unwrap();
     cx.run_until_parked();
-    cx.executor().advance_clock(TICK * 2);
+    advance(cx, TICK * 2);
     cx.run_until_parked();
     assert_eq!(cx.windows().len(), 0);
     assert!(!cx.update(|cx| is_open(w, cx)));
@@ -79,7 +89,7 @@ fn overlay_does_not_take_focus(cx: &mut TestAppContext) {
         .unwrap();
     let before = cx.update(|cx| cx.active_window());
     do_toggle(cx, w);
-    cx.executor().advance_clock(TICK);
+    advance(cx, TICK);
     assert_eq!(cx.update(|cx| cx.active_window()), before);
     assert_eq!(before, Some(w));
 }
@@ -103,7 +113,7 @@ fn idle_app_not_redrawn(cx: &mut TestAppContext) {
     assert!(before > 0, "test platform recorded no draws");
     do_toggle(cx, w);
     for _ in 0..8 {
-        cx.executor().advance_clock(TICK);
+        advance(cx, TICK);
         cx.run_until_parked();
     }
     assert_eq!(count(cx), before);
@@ -181,10 +191,10 @@ fn inactive_app_window_is_flagged(cx: &mut TestAppContext) {
         .unwrap();
     do_toggle(cx, w);
     // The first tick only sets the frame baseline.
-    cx.executor().advance_clock(TICK);
+    advance(cx, TICK);
     cx.run_until_parked();
     let first_row = |cx: &mut TestAppContext| {
-        cx.executor().advance_clock(TICK);
+        advance(cx, TICK);
         cx.run_until_parked();
         cx.update(|cx| rows_for_test(w, cx))
             .and_then(|rows| rows.into_iter().next())
