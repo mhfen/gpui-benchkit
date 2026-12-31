@@ -220,9 +220,13 @@ fn demo(demo: &Demo, cx: &mut BenchAppContext) {
             if quads < want {
                 return Err(format!("only {quads} quads for {} entities", view.n));
             }
+            // gpui main keeps small rounded quads whole (gpui#1280); the nightly sets `--cfg gpui_main`.
+            #[cfg(not(gpui_main))]
             if view.rounded && quads_per_entity(stats, view.n as u64, 2.0).is_ok() {
                 return Err(format!("{quads} quads did not trip the split-quad hint"));
             }
+            #[cfg(gpui_main)]
+            quads_per_entity(stats, view.n as u64, 1.5)?;
             batches_at_most(stats, 8)
         },
     );

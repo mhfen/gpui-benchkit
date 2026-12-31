@@ -31,3 +31,6 @@ required-features = ["bench"]
 [package.metadata.docs.rs]
 features = ["bench"]
 rustdoc-args = ["--cfg", "docsrs"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(gpui_main)'] }
