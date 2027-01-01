@@ -47,7 +47,29 @@ pub fn git_rev(dir: &Path) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-pub fn machine_model() -> String {
+/// Query both fields in one PowerShell process. Either CIM class may be unavailable.
+pub fn machine() -> (String, Result<Gpu, String>) {
+    if !cfg!(target_os = "windows") {
+        return (machine_model(), machine_gpu());
+    }
+    let script = r#"
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+@{
+    Model = (Get-CimInstance Win32_ComputerSystem -Property Model -ErrorAction SilentlyContinue).Model
+    Controllers = @(Get-CimInstance Win32_VideoController -Property Name,DriverVersion -ErrorAction SilentlyContinue |
+        Select-Object Name,DriverVersion)
+} | ConvertTo-Json -Depth 3 -Compress
+"#;
+    match run_stdout(
+        "powershell.exe",
+        &["-NoProfile", "-NonInteractive", "-Command", script],
+    ) {
+        Ok(json) => parse_cim(&json),
+        Err(e) => ("unknown".into(), Err(e)),
+    }
+}
+
+fn machine_model() -> String {
     let model = if cfg!(target_os = "macos") {
         Command::new("sysctl")
             .args(["-n", "hw.model"])
@@ -80,7 +102,7 @@ impl Gpu {
 }
 
 /// Queries the OS for the GPU; gpui 0.3 exposes no adapter info for bench windows.
-pub fn machine_gpu() -> Result<Gpu, String> {
+fn machine_gpu() -> Result<Gpu, String> {
     if cfg!(target_os = "macos") {
         let json = run_stdout("system_profiler", &["SPDisplaysDataType", "-json"])?;
         return parse_system_profiler(&json);
@@ -112,6 +134,40 @@ fn linux_gpu() -> Result<Gpu, String> {
     };
     drm_gpu(Path::new("/sys/class/drm"))
         .map_err(|drm_err| format!("{vulkan_err}; sysfs fallback: {drm_err}"))
+}
+
+fn parse_cim(json: &str) -> (String, Result<Gpu, String>) {
+    fn text(value: &serde_json::Value) -> Option<&str> {
+        value.as_str().map(str::trim).filter(|s| !s.is_empty())
+    }
+
+    let doc: serde_json::Value = match serde_json::from_str(json) {
+        Ok(doc) => doc,
+        Err(e) => {
+            return (
+                "unknown".into(),
+                Err(format!("Get-CimInstance output: {e}")),
+            )
+        }
+    };
+    let model = text(&doc["Model"]).unwrap_or("unknown").to_string();
+    let mut cards = Vec::new();
+    for card in doc["Controllers"].as_array().into_iter().flatten() {
+        if let Some(name) = text(&card["Name"]) {
+            cards.push((name, text(&card["DriverVersion"]).unwrap_or("unknown")));
+        }
+    }
+    if cards.is_empty() {
+        return (model, Err("Get-CimInstance lists no GPU".into()));
+    }
+    // Keep comparisons stable when Windows enumerates the same adapters in a different order.
+    cards.sort_unstable();
+    let (names, drivers): (Vec<_>, Vec<_>) = cards.into_iter().unzip();
+    let gpu = Gpu {
+        name: names.join(" + "),
+        driver: drivers.join(" + "),
+    };
+    (model, Ok(gpu))
 }
 
 /// Apple GPUs report the Metal family as the driver; the OS version is the real driver.
@@ -276,6 +332,51 @@ mod tests {
     fn real_lockfile_yields_gpui_identity() {
         let lock = include_str!("../../../Cargo.lock");
         assert!(gpui_rev(lock).is_ok());
+    }
+
+    #[test]
+    fn cim_model_and_single_gpu() {
+        let (model, gpu) = parse_cim(
+            r#"{"Model":"  Série 9  ","Controllers":[{"Name":" Display A ","DriverVersion":" 1.0 "}]}"#,
+        );
+        assert_eq!(model, "Série 9");
+        let gpu = gpu.unwrap();
+        assert_eq!(gpu.name, "Display A");
+        assert_eq!(gpu.driver, "1.0");
+    }
+
+    #[test]
+    fn cim_sorts_controllers_with_their_drivers() {
+        let (_, gpu) = parse_cim(
+            r#"{"Controllers":[
+            {"Name":"Integrated","DriverVersion":"1.0"},
+            {"Name":"Discrete","DriverVersion":"2.0"},
+            {"Name":" ","DriverVersion":"3.0"}
+        ]}"#,
+        );
+        let gpu = gpu.unwrap();
+        assert_eq!(gpu.name, "Discrete + Integrated");
+        assert_eq!(gpu.driver, "2.0 + 1.0");
+    }
+
+    #[test]
+    fn cim_partial_results_are_useful() {
+        let (model, gpu) = parse_cim(r#"{"Model":null,"Controllers":[{"Name":"Display A"}]}"#);
+        assert_eq!(model, "unknown");
+        let gpu = gpu.unwrap();
+        assert_eq!(gpu.name, "Display A");
+        assert_eq!(gpu.driver, "unknown");
+
+        let (model, gpu) = parse_cim(r#"{"Model":"Notebook","Controllers":[]}"#);
+        assert_eq!(model, "Notebook");
+        assert!(gpu.is_err());
+    }
+
+    #[test]
+    fn cim_malformed_output_is_unavailable() {
+        let (model, gpu) = parse_cim("not JSON");
+        assert_eq!(model, "unknown");
+        assert!(gpu.is_err());
     }
 
     const SYSTEM_PROFILER: &str = r#"{"SPDisplaysDataType":[{"_name":"kHW_AppleM1Item","spdisplays_mtlgpufamilysupport":"spdisplays_metal4","sppci_model":"Apple M1"}]}"#;

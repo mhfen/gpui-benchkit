@@ -586,6 +586,7 @@ pub fn build(opts: &Options) -> Result<Outcome, String> {
         .duration_since(UNIX_EPOCH)
         .map_err(|e| format!("system clock before epoch: {e}"))?
         .as_secs();
+    let (model, gpu) = results::machine();
     let results = json!({
         "schema": RESULTS_SCHEMA,
         "created": created,
@@ -594,8 +595,8 @@ pub fn build(opts: &Options) -> Result<Outcome, String> {
         "machine": {
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
-            "model": results::machine_model(),
-            "gpu": gpu_json(results::machine_gpu()),
+            "model": model,
+            "gpu": gpu_json(gpu),
         },
         "notes": {
             "allocs_per_frame": "GPUI's per-iteration median; one iteration is one frame in bench_view",

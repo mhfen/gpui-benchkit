@@ -7,6 +7,7 @@ All notable changes are documented here. Format follows [Keep a Changelog](https
 ### Fixed
 
 - The overlay shows process resident memory on Windows using the current working set.
+- On Windows, `report` now records the computer model, GPU names and driver versions using PowerShell.
 
 ## [0.4.0] - 2026-12-29
 
