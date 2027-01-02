@@ -1,6 +1,8 @@
 mod compare;
 mod criterion;
 mod doctor;
+#[allow(dead_code)] // Task 5 wires the init subcommand
+mod init;
 mod report;
 mod results;
 mod scaling;
