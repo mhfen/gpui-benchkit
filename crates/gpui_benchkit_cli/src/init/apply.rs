@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -9,8 +10,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::Value;
 
 use super::plan::{
-    append_bench, find_target, patch_crates_io, preflight, validate_name, workspace_declares,
-    GitRef, GpuiSource, Target, GPUI_REQ,
+    append_bench, bench_rel, crate_deps, dev_dep_args, find_target, patch_crates_io, preflight,
+    validate_name, workspace_declares, GpuiSource, Target,
 };
 use super::templates::{render_bench, render_workflow};
 use super::Options;
@@ -33,6 +34,14 @@ pub fn run(opts: &Options) -> Result<i32, String> {
         .map_err(|e| format!("parsing cargo metadata output: {e}"))?;
     let pkg_manifest = read(&target.manifest)?;
     preflight(&target, &opts.name, &|p| p.exists(), &pkg_manifest)?;
+    let root_manifest_path = target.workspace_root.join("Cargo.toml");
+    let root_text = read(&root_manifest_path)?;
+    let real_lock = target.workspace_root.join("Cargo.lock");
+    let lock_snapshot = match fs::read(&real_lock) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("reading {}: {e}", real_lock.display())),
+    };
 
     let stage = Stage::create(&meta, &target)?;
     println!("staging in {}", stage.root.display());
@@ -47,54 +56,30 @@ pub fn run(opts: &Options) -> Result<i32, String> {
     };
 
     let kit = format!("gpui_benchkit@{KIT_VERSION}");
-    let gpui_req = format!("gpui@{GPUI_REQ}");
-    let platform_req = format!("gpui_platform@{GPUI_REQ}");
-    let mut adds: Vec<Vec<String>> =
-        vec![add_args(&target.package, &[&kit, "--features", "bench"])];
-    let root_text = read(&target.workspace_root.join("Cargo.toml"))?;
-    let inherit_gpui = workspace_declares(&root_text, "gpui");
-    let inherit_platform = workspace_declares(&root_text, "gpui_platform");
-    match &target.gpui {
-        // Without a source, cargo keeps `workspace = true` on the member line.
-        _ if inherit_gpui || inherit_platform => {
-            let gpui_args: &[&str] = if inherit_gpui {
-                &["gpui", "--features", "bench-support"]
-            } else {
-                &[&gpui_req, "--features", "bench-support"]
-            };
-            let platform_args: &[&str] = if inherit_platform {
-                &["gpui_platform", "--features", "font-kit"]
-            } else {
-                &[&platform_req, "--features", "font-kit"]
-            };
-            adds.push(add_args(&target.package, gpui_args));
-            adds.push(add_args(&target.package, platform_args));
+    let mut adds: Vec<Vec<String>> = vec![add_args(
+        &target.package,
+        vec![kit, "--features".into(), "bench".into()],
+    )];
+    let mut patch_source = match &target.gpui {
+        GpuiSource::Git { url, reference, .. } => Some((url.clone(), reference.clone())),
+        GpuiSource::CratesIo { .. } => None,
+    };
+    for (krate, feature) in [("gpui", "bench-support"), ("gpui_platform", "font-kit")] {
+        let deps = crate_deps(&meta, &target.package, krate);
+        // A git-pinned crate needs the [patch] so the kit resolves to the same source.
+        if let (None, Some(GpuiSource::Git { url, reference, .. })) = (&patch_source, &deps.normal)
+        {
+            patch_source = Some((url.clone(), reference.clone()));
         }
-        GpuiSource::CratesIo { .. } => {
-            adds.push(add_args(
-                &target.package,
-                &[&gpui_req, "--features", "bench-support"],
-            ));
-            adds.push(add_args(
-                &target.package,
-                &[&platform_req, "--features", "font-kit"],
-            ));
-        }
-        GpuiSource::Git { url, reference, .. } => {
-            let mut gpui = vec!["gpui", "--features", "bench-support"];
-            let mut platform = vec!["gpui_platform", "--features", "font-kit"];
-            for args in [&mut gpui, &mut platform] {
-                args.extend(["--git", url]);
-                match reference {
-                    GitRef::Rev(v) => args.extend(["--rev", v]),
-                    GitRef::Branch(v) => args.extend(["--branch", v]),
-                    GitRef::Tag(v) => args.extend(["--tag", v]),
-                    GitRef::DefaultBranch => {}
-                }
-            }
-            adds.push(add_args(&target.package, &gpui));
-            adds.push(add_args(&target.package, &platform));
-        }
+        let mut rest = dev_dep_args(
+            krate,
+            deps.has_dev,
+            workspace_declares(&root_text, krate),
+            deps.normal.as_ref(),
+            &target.gpui,
+        );
+        rest.extend(["--features".to_string(), feature.to_string()]);
+        adds.push(add_args(&target.package, rest));
     }
     let fail_at = std::env::var("GPUI_BENCHKIT_INIT_FAIL_AT") // test-only hook
         .ok()
@@ -121,10 +106,10 @@ pub fn run(opts: &Options) -> Result<i32, String> {
     fs::create_dir_all(&staged_bench)
         .map_err(|e| format!("creating {}: {e}", staged_bench.display()))?;
     write(&staged_bench.join(format!("{}.rs", opts.name)), "")?;
-    if let GpuiSource::Git { url, reference, .. } = &target.gpui {
+    if let Some((url, reference)) = &patch_source {
         println!("patch [patch.crates-io] for gpui and gpui_platform");
-        let root_text = read(&staged_root)?;
-        if let Some(patched) = patch_crates_io(&root_text, url, reference)? {
+        let staged_root_text = read(&staged_root)?;
+        if let Some(patched) = patch_crates_io(&staged_root_text, url, reference)? {
             write(&staged_root, &patched)?;
         }
     }
@@ -138,15 +123,7 @@ pub fn run(opts: &Options) -> Result<i32, String> {
     .map_err(|e| stage_err("`cargo metadata`", e))?;
     check_resolution(&full, &target.package)?;
 
-    let bench_rel = relative_slash(&target.package_dir, &target.workspace_root)
-        .map(|d| {
-            if d.is_empty() {
-                format!("benches/{}.rs", opts.name)
-            } else {
-                format!("{d}/benches/{}.rs", opts.name)
-            }
-        })
-        .ok_or("package directory is outside the workspace root")?;
+    let bench_rel = bench_rel(&target, &opts.name)?;
     let bench_path = target
         .package_dir
         .join("benches")
@@ -156,16 +133,16 @@ pub fn run(opts: &Options) -> Result<i32, String> {
     let workflow_src = render_workflow(&target.package, &opts.name, &bench_rel, KIT_VERSION);
 
     let mut manifests: Vec<(PathBuf, String, String)> = Vec::new();
-    let mut add_manifest = |real: &Path, staged: &Path| -> Result<(), String> {
-        let (old, new) = (read(real)?, read(staged)?);
+    let mut add_manifest = |real: &Path, old: &str, staged: &Path| -> Result<(), String> {
+        let new = read(staged)?;
         if old != new {
-            manifests.push((real.to_path_buf(), old, new));
+            manifests.push((real.to_path_buf(), old.to_string(), new));
         }
         Ok(())
     };
-    add_manifest(&target.manifest, &staged_pkg)?;
+    add_manifest(&target.manifest, &pkg_manifest, &staged_pkg)?;
     if staged_root != staged_pkg {
-        add_manifest(&target.workspace_root.join("Cargo.toml"), &staged_root)?;
+        add_manifest(&root_manifest_path, &root_text, &staged_root)?;
     }
 
     if opts.dry_run {
@@ -181,26 +158,29 @@ pub fn run(opts: &Options) -> Result<i32, String> {
 
     let mut changes: Vec<Change> = manifests
         .into_iter()
-        .map(|(path, _, new)| Change {
+        .map(|(path, old, new)| Change {
             path,
             contents: new.into_bytes(),
+            expected: Some(old.into_bytes()),
         })
         .collect();
     changes.push(Change {
         path: bench_path,
         contents: bench_src.into_bytes(),
+        expected: None,
     });
     changes.push(Change {
         path: workflow_path,
         contents: workflow_src.into_bytes(),
+        expected: None,
     });
-    let real_lock = target.workspace_root.join("Cargo.lock");
-    if real_lock.exists() {
+    if let Some(expected) = lock_snapshot {
         let contents = fs::read(stage.map(&real_lock)?)
             .map_err(|e| format!("reading staged Cargo.lock: {e}"))?;
         changes.push(Change {
             path: real_lock,
             contents,
+            expected: Some(expected),
         });
     }
     for change in &changes {
@@ -226,11 +206,11 @@ fn check_cargo_add() -> Result<(), String> {
     }
 }
 
-fn add_args(package: &str, rest: &[&str]) -> Vec<String> {
+fn add_args(package: &str, rest: Vec<String>) -> Vec<String> {
     ["add", "--dev", "-p", package]
         .into_iter()
-        .chain(rest.iter().copied())
         .map(String::from)
+        .chain(rest)
         .collect()
 }
 
@@ -244,15 +224,6 @@ fn read(path: &Path) -> Result<String, String> {
 
 fn write(path: &Path, contents: &str) -> Result<(), String> {
     fs::write(path, contents).map_err(|e| format!("writing {}: {e}", path.display()))
-}
-
-fn relative_slash(path: &Path, base: &Path) -> Option<String> {
-    let rel = path.strip_prefix(base).ok()?;
-    let parts: Vec<_> = rel
-        .components()
-        .map(|c| c.as_os_str().to_string_lossy().into_owned())
-        .collect();
-    Some(parts.join("/"))
 }
 
 /// Temp copy of the workspace skeleton; removed on drop.
@@ -471,30 +442,81 @@ fn check_resolution(full_metadata: &str, package: &str) -> Result<(), String> {
 struct Change {
     path: PathBuf,
     contents: Vec<u8>,
+    /// `Some` replaces an existing file that must still hold these bytes; `None` creates it.
+    expected: Option<Vec<u8>>,
 }
 
-/// Writes every change, restoring all backups and removing created files on any error.
+/// Creates each missing ancestor of `dir` one level at a time, recording those it made.
+fn create_dirs(dir: &Path, created: &mut Vec<PathBuf>) -> Result<(), String> {
+    let mut missing: Vec<&Path> = dir.ancestors().take_while(|a| !a.exists()).collect();
+    missing.reverse();
+    for d in missing {
+        match fs::create_dir(d) {
+            Ok(()) => created.push(d.to_path_buf()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("creating {}: {e}", d.display())),
+        }
+    }
+    Ok(())
+}
+
+fn write_change(change: &Change) -> Result<(), String> {
+    let mut opts = fs::OpenOptions::new();
+    match change.expected {
+        Some(_) => opts.write(true).truncate(true),
+        None => opts.write(true).create_new(true),
+    };
+    let path = &change.path;
+    let mut file = opts.open(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => format!(
+            "{} appeared after the preflight check (a file or symlink); nothing was \
+             overwritten, remove it or pass a different --name",
+            path.display()
+        ),
+        _ => format!("writing {}: {e}", path.display()),
+    })?;
+    file.write_all(&change.contents)
+        .map_err(|e| format!("writing {}: {e}", path.display()))
+}
+
+/// Writes every change; on any error restores replaced files and removes only the
+/// files and directories this run created.
 fn apply(changes: &[Change]) -> Result<(), String> {
-    let mut backups: Vec<(PathBuf, Option<Vec<u8>>)> = Vec::new();
+    for change in changes {
+        let Some(expected) = &change.expected else {
+            continue;
+        };
+        let now = fs::read(&change.path).map_err(|e| {
+            format!(
+                "reading {}: {e}; nothing was written, rerun init",
+                change.path.display()
+            )
+        })?;
+        if &now != expected {
+            return Err(format!(
+                "{} changed while init was running; nothing was written, rerun init",
+                change.path.display()
+            ));
+        }
+    }
+
+    let mut done: Vec<(&Path, Option<&Vec<u8>>)> = Vec::new();
     let mut created_dirs: Vec<PathBuf> = Vec::new();
     let result = (|| -> Result<(), String> {
         for change in changes {
-            let backup = match fs::read(&change.path) {
-                Ok(bytes) => Some(bytes),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-                Err(e) => return Err(format!("reading {}: {e}", change.path.display())),
-            };
-            backups.push((change.path.clone(), backup));
             if let Some(parent) = change.path.parent() {
-                let first_missing = parent.ancestors().take_while(|a| !a.exists()).last();
-                if let Some(dir) = first_missing {
-                    created_dirs.push(dir.to_path_buf());
-                }
-                fs::create_dir_all(parent)
-                    .map_err(|e| format!("creating {}: {e}", parent.display()))?;
+                create_dirs(parent, &mut created_dirs)?;
             }
-            fs::write(&change.path, &change.contents)
-                .map_err(|e| format!("writing {}: {e}", change.path.display()))?;
+            match &change.expected {
+                Some(old) => {
+                    done.push((&change.path, Some(old)));
+                    write_change(change)?;
+                }
+                None => {
+                    write_change(change)?;
+                    done.push((&change.path, None));
+                }
+            }
         }
         Ok(())
     })();
@@ -502,29 +524,21 @@ fn apply(changes: &[Change]) -> Result<(), String> {
         return Ok(());
     };
     let mut notes = Vec::new();
-    for (path, backup) in backups.iter().rev() {
-        let restored = match backup {
+    for (path, old) in done.iter().rev() {
+        let restored = match old {
             Some(bytes) => fs::write(path, bytes),
-            None => match fs::remove_file(path) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                other => other,
-            },
+            None => fs::remove_file(path),
         };
         if let Err(e) = restored {
             notes.push(format!("could not restore {}: {e}", path.display()));
         }
     }
     for dir in created_dirs.iter().rev() {
-        if let Err(e) = fs::remove_dir_all(dir) {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                notes.push(format!("could not remove {}: {e}", dir.display()));
-            }
+        if let Err(e) = fs::remove_dir(dir) {
+            notes.push(format!("could not remove {}: {e}", dir.display()));
         }
     }
-    let paths: Vec<String> = backups
-        .iter()
-        .map(|(p, _)| p.display().to_string())
-        .collect();
+    let paths: Vec<String> = done.iter().map(|(p, _)| p.display().to_string()).collect();
     println!("rolled back: {}", paths.join(", "));
     let mut msg = format!("{err}; your project was restored, check it with git status");
     for note in notes {
@@ -600,27 +614,34 @@ mod tests {
         dir
     }
 
+    fn create(path: PathBuf, contents: &[u8]) -> Change {
+        Change {
+            path,
+            contents: contents.to_vec(),
+            expected: None,
+        }
+    }
+
+    fn replace(path: PathBuf, old: &[u8], contents: &[u8]) -> Change {
+        Change {
+            path,
+            contents: contents.to_vec(),
+            expected: Some(old.to_vec()),
+        }
+    }
+
     #[test]
     fn apply_rolls_back_on_write_failure() {
         let dir = scratch("rollback");
         let manifest = dir.join("Cargo.toml");
         fs::write(&manifest, "old").unwrap();
-        // A regular file where a directory is needed makes the third write fail.
+        // A regular file where a directory is needed makes the last write fail.
         let blocker = dir.join("blocker");
         fs::write(&blocker, "x").unwrap();
         let changes = [
-            Change {
-                path: manifest.clone(),
-                contents: b"new".to_vec(),
-            },
-            Change {
-                path: dir.join("benches/frame.rs"),
-                contents: b"bench".to_vec(),
-            },
-            Change {
-                path: blocker.join("bench.yml"),
-                contents: b"wf".to_vec(),
-            },
+            replace(manifest.clone(), b"old", b"new"),
+            create(dir.join("benches/frame.rs"), b"bench"),
+            create(blocker.join("bench.yml"), b"wf"),
         ];
         let err = apply(&changes).unwrap_err();
         assert!(err.contains("restored"), "{err}");
@@ -630,13 +651,108 @@ mod tests {
     }
 
     #[test]
+    fn rollback_keeps_preexisting_dirs_and_unrelated_files() {
+        let dir = scratch("keepdir");
+        fs::create_dir_all(dir.join("benches")).unwrap();
+        fs::write(dir.join("benches/other.rs"), "mine").unwrap();
+        let blocker = dir.join("blocker");
+        fs::write(&blocker, "x").unwrap();
+        let changes = [
+            create(dir.join("benches/frame.rs"), b"bench"),
+            create(dir.join(".github/workflows/bench.yml"), b"wf"),
+            create(blocker.join("x"), b"fail"),
+        ];
+        apply(&changes).unwrap_err();
+        assert_eq!(
+            fs::read_to_string(dir.join("benches/other.rs")).unwrap(),
+            "mine"
+        );
+        assert!(!dir.join("benches/frame.rs").exists());
+        assert!(dir.join("benches").is_dir());
+        assert!(!dir.join(".github").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rollback_never_removes_a_dir_that_gained_files() {
+        let dir = scratch("nonempty");
+        let blocker = dir.join("blocker");
+        fs::write(&blocker, "x").unwrap();
+        // The failing change creates .github first; an unrelated file inside must survive.
+        let changes = [
+            create(dir.join(".github/workflows/bench.yml"), b"wf"),
+            create(blocker.join("x"), b"fail"),
+        ];
+        fs::create_dir_all(dir.join(".github")).unwrap();
+        fs::write(dir.join(".github/keep.txt"), "mine").unwrap();
+        apply(&changes).unwrap_err();
+        assert_eq!(
+            fs::read_to_string(dir.join(".github/keep.txt")).unwrap(),
+            "mine"
+        );
+        assert!(!dir.join(".github/workflows").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn apply_refuses_file_created_after_preflight() {
+        let dir = scratch("late");
+        let manifest = dir.join("Cargo.toml");
+        fs::write(&manifest, "old").unwrap();
+        fs::create_dir_all(dir.join("benches")).unwrap();
+        fs::write(dir.join("benches/frame.rs"), "theirs").unwrap();
+        let changes = [
+            replace(manifest.clone(), b"old", b"new"),
+            create(dir.join("benches/frame.rs"), b"bench"),
+        ];
+        let err = apply(&changes).unwrap_err();
+        assert!(err.contains("appeared after"), "{err}");
+        assert_eq!(fs::read_to_string(&manifest).unwrap(), "old");
+        assert_eq!(
+            fs::read_to_string(dir.join("benches/frame.rs")).unwrap(),
+            "theirs"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn apply_refuses_dangling_symlink() {
+        let dir = scratch("link");
+        fs::create_dir_all(dir.join("benches")).unwrap();
+        let outside = dir.join("outside.rs");
+        let link = dir.join("benches/frame.rs");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        let err = apply(&[create(link.clone(), b"bench")]).unwrap_err();
+        assert!(err.contains("appeared after"), "{err}");
+        assert!(!outside.exists(), "wrote through the symlink");
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn apply_aborts_when_manifest_changed_after_staging() {
+        let dir = scratch("stale");
+        let manifest = dir.join("Cargo.toml");
+        fs::write(&manifest, "edited by user").unwrap();
+        let changes = [
+            replace(manifest.clone(), b"old", b"new"),
+            create(dir.join("benches/frame.rs"), b"bench"),
+        ];
+        let err = apply(&changes).unwrap_err();
+        assert!(err.contains("changed while init was running"), "{err}");
+        assert_eq!(fs::read_to_string(&manifest).unwrap(), "edited by user");
+        assert!(!dir.join("benches").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn apply_writes_all_changes() {
         let dir = scratch("ok");
-        let changes = [Change {
-            path: dir.join(".github/workflows/bench.yml"),
-            contents: b"wf".to_vec(),
-        }];
-        apply(&changes).unwrap();
+        apply(&[create(dir.join(".github/workflows/bench.yml"), b"wf")]).unwrap();
         assert_eq!(
             fs::read_to_string(dir.join(".github/workflows/bench.yml")).unwrap(),
             "wf"

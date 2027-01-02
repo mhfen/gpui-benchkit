@@ -6,7 +6,7 @@ pub const GPUI_REQ: &str = "0.3";
 
 const MANUAL_STEPS: &str = "see the README for the manual setup steps";
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GitRef {
     Rev(String),
     Branch(String),
@@ -163,6 +163,84 @@ fn gpui_source(pkg: &Value, package: &str) -> Result<GpuiSource, String> {
     Err(format!(
         "package `{package}` has gpui from an unsupported source `{source}`; {MANUAL_STEPS}"
     ))
+}
+
+/// What a package already declares for one crate, from `cargo metadata`.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct CrateDeps {
+    pub has_dev: bool,
+    pub normal: Option<GpuiSource>,
+}
+
+pub fn crate_deps(metadata_no_deps: &Value, package: &str, krate: &str) -> CrateDeps {
+    let deps = metadata_no_deps
+        .get("packages")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .find(|p| p.get("name").and_then(Value::as_str) == Some(package))
+        .and_then(|p| p.get("dependencies").and_then(Value::as_array))
+        .into_iter()
+        .flatten()
+        .filter(|d| d.get("name").and_then(Value::as_str) == Some(krate))
+        .filter(|d| d.get("rename").is_none_or(Value::is_null));
+    let mut out = CrateDeps::default();
+    for d in deps {
+        match d.get("kind").and_then(Value::as_str) {
+            Some("dev") => out.has_dev = true,
+            None => out.normal = dep_source(d),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn dep_source(dep: &Value) -> Option<GpuiSource> {
+    let source = dep.get("source").and_then(Value::as_str)?;
+    if let Some(git) = source.strip_prefix("git+") {
+        return Some(git_source(git));
+    }
+    source
+        .starts_with("registry+")
+        .then(|| GpuiSource::CratesIo {
+            req: dep
+                .get("req")
+                .and_then(Value::as_str)
+                .unwrap_or("*")
+                .to_string(),
+        })
+}
+
+/// Crate spec plus source args for `cargo add --dev`, chosen per crate so that an
+/// existing requirement or inheritance is never overridden.
+pub fn dev_dep_args(
+    krate: &str,
+    has_dev: bool,
+    workspace_declares: bool,
+    normal: Option<&GpuiSource>,
+    gpui: &GpuiSource,
+) -> Vec<String> {
+    if has_dev || workspace_declares {
+        return vec![krate.to_string()];
+    }
+    match normal {
+        Some(source) => source_args(krate, source, None),
+        None => source_args(krate, gpui, Some(GPUI_REQ)),
+    }
+}
+
+fn source_args(krate: &str, source: &GpuiSource, req_override: Option<&str>) -> Vec<String> {
+    match source {
+        GpuiSource::CratesIo { req } => vec![format!("{krate}@{}", req_override.unwrap_or(req))],
+        GpuiSource::Git { url, reference, .. } => {
+            let mut args = vec![krate.to_string(), "--git".to_string(), url.clone()];
+            if let Some((key, value)) = ref_pair(reference) {
+                args.push(format!("--{key}"));
+                args.push(value.to_string());
+            }
+            args
+        }
+    }
 }
 
 fn req_is_compatible(req: &str) -> bool {
@@ -407,12 +485,45 @@ pub fn patch_crates_io(
     Ok(Some(out))
 }
 
+/// The bench file path relative to the workspace root, with `/` separators.
+pub fn bench_rel(target: &Target, name: &str) -> Result<String, String> {
+    let dir = target
+        .package_dir
+        .strip_prefix(&target.workspace_root)
+        .map_err(|_| {
+            format!(
+                "package directory {} is outside the workspace root; {MANUAL_STEPS}",
+                target.package_dir.display()
+            )
+        })?;
+    let mut parts: Vec<String> = dir
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    parts.push("benches".to_string());
+    parts.push(format!("{name}.rs"));
+    Ok(parts.join("/"))
+}
+
+/// The path ends up in a workflow file, so only plain path characters pass.
+pub fn validate_bench_path(rel: &str) -> Result<(), String> {
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '-');
+    if rel.chars().all(plain) {
+        return Ok(());
+    }
+    Err(format!(
+        "bench path `{rel}` has characters outside [A-Za-z0-9._/-] and cannot go into the \
+         workflow safely; rename the directory or {MANUAL_STEPS}"
+    ))
+}
+
 pub fn preflight(
     target: &Target,
     name: &str,
     exists: &dyn Fn(&Path) -> bool,
     manifest: &str,
 ) -> Result<(), String> {
+    validate_bench_path(&bench_rel(target, name)?)?;
     let bench_file = target
         .package_dir
         .join("benches")
@@ -761,5 +872,158 @@ mod tests {
 
         let err = preflight(&target, "frame", &none, "[[bench]]\nname = \"frame\"\n").unwrap_err();
         assert!(err.contains("[[bench]]"), "{err}");
+    }
+
+    #[test]
+    fn preflight_rejects_unsafe_bench_path() {
+        let target = Target {
+            package: "app".into(),
+            package_dir: PathBuf::from("/w/apps/$PROJECT"),
+            workspace_root: PathBuf::from("/w"),
+            manifest: PathBuf::from("/w/apps/$PROJECT/Cargo.toml"),
+            gpui: GpuiSource::CratesIo { req: "0.3".into() },
+        };
+        let err = preflight(&target, "frame", &|_| false, "").unwrap_err();
+        assert!(err.contains("apps/$PROJECT/benches/frame.rs"), "{err}");
+        assert!(err.contains("README"), "{err}");
+    }
+
+    #[test]
+    fn bench_rel_joins_with_slashes() {
+        let mut target = Target {
+            package: "app".into(),
+            package_dir: PathBuf::from("/w/crates/app"),
+            workspace_root: PathBuf::from("/w"),
+            manifest: PathBuf::from("/w/crates/app/Cargo.toml"),
+            gpui: GpuiSource::CratesIo { req: "0.3".into() },
+        };
+        assert_eq!(
+            bench_rel(&target, "frame").unwrap(),
+            "crates/app/benches/frame.rs"
+        );
+        target.package_dir = PathBuf::from("/w");
+        assert_eq!(bench_rel(&target, "frame").unwrap(), "benches/frame.rs");
+        target.package_dir = PathBuf::from("/elsewhere");
+        assert!(bench_rel(&target, "frame").is_err());
+    }
+
+    #[test]
+    fn validate_bench_path_allows_only_plain_characters() {
+        assert!(validate_bench_path("crates/my-app_2/benches/frame.rs").is_ok());
+        for bad in [
+            "apps/$PROJECT/benches/frame.rs",
+            "a$(x)/benches/frame.rs",
+            "a b/benches/frame.rs",
+            "a`x`/benches/frame.rs",
+            "${{ x }}/benches/frame.rs",
+            "it's/benches/frame.rs",
+        ] {
+            let err = validate_bench_path(bad).unwrap_err();
+            assert!(err.contains(bad) && err.contains("README"), "{bad}: {err}");
+        }
+    }
+
+    fn git_gpui(rev: &str) -> GpuiSource {
+        GpuiSource::Git {
+            source: format!("{URL}?rev={rev}"),
+            url: URL.into(),
+            reference: GitRef::Rev(rev.into()),
+        }
+    }
+
+    #[test]
+    fn dev_dep_args_existing_dev_dep_keeps_requirement() {
+        let gpui = git_gpui("dae5f99");
+        let normal = GpuiSource::CratesIo { req: "^0.3".into() };
+        assert_eq!(
+            dev_dep_args("gpui", true, false, Some(&normal), &gpui),
+            ["gpui"]
+        );
+        assert_eq!(dev_dep_args("gpui", true, true, None, &gpui), ["gpui"]);
+    }
+
+    #[test]
+    fn dev_dep_args_workspace_inherits() {
+        let gpui = git_gpui("dae5f99");
+        let normal = GpuiSource::CratesIo { req: "^0.3".into() };
+        assert_eq!(
+            dev_dep_args("gpui_platform", false, true, Some(&normal), &gpui),
+            ["gpui_platform"]
+        );
+    }
+
+    #[test]
+    fn dev_dep_args_follows_own_normal_dependency() {
+        let gpui = GpuiSource::CratesIo { req: "^0.3".into() };
+        let own_git = git_gpui("dae5f99");
+        assert_eq!(
+            dev_dep_args("gpui_platform", false, false, Some(&own_git), &gpui),
+            ["gpui_platform", "--git", URL, "--rev", "dae5f99"]
+        );
+        let own_reg = GpuiSource::CratesIo {
+            req: "=0.3.1".into(),
+        };
+        assert_eq!(
+            dev_dep_args("gpui", false, false, Some(&own_reg), &own_git),
+            ["gpui@=0.3.1"]
+        );
+    }
+
+    #[test]
+    fn dev_dep_args_falls_back_to_gpui_source() {
+        let reg = GpuiSource::CratesIo {
+            req: "=0.3.1".into(),
+        };
+        assert_eq!(
+            dev_dep_args("gpui_platform", false, false, None, &reg),
+            [format!("gpui_platform@{GPUI_REQ}")]
+        );
+        let branch = GpuiSource::Git {
+            source: String::new(),
+            url: URL.into(),
+            reference: GitRef::Branch("main".into()),
+        };
+        assert_eq!(
+            dev_dep_args("gpui_platform", false, false, None, &branch),
+            ["gpui_platform", "--git", URL, "--branch", "main"]
+        );
+        let bare = GpuiSource::Git {
+            source: String::new(),
+            url: URL.into(),
+            reference: GitRef::DefaultBranch,
+        };
+        assert_eq!(
+            dev_dep_args("gpui", false, false, None, &bare),
+            ["gpui", "--git", URL]
+        );
+    }
+
+    #[test]
+    fn crate_deps_reads_kinds_and_sources() {
+        let named = |name: &str, source: &str, kind: &str| {
+            format!(
+                r#"{{"name":"{name}","source":"{source}","req":"^0.3","kind":{kind},"rename":null}}"#
+            )
+        };
+        let deps = [
+            named("gpui", "git+https://h/g?rev=abc", "null"),
+            named("gpui", CRATES_IO, "\"dev\""),
+            named("gpui_platform", CRATES_IO, "\"dev\""),
+        ]
+        .join(",");
+        let m: Value = serde_json::from_str(&meta(&[pkg("app", &deps)])).unwrap();
+        let gpui = crate_deps(&m, "app", "gpui");
+        assert!(gpui.has_dev);
+        assert_eq!(
+            gpui.normal,
+            Some(GpuiSource::Git {
+                source: "https://h/g?rev=abc".into(),
+                url: "https://h/g".into(),
+                reference: GitRef::Rev("abc".into()),
+            })
+        );
+        let platform = crate_deps(&m, "app", "gpui_platform");
+        assert!(platform.has_dev && platform.normal.is_none());
+        assert_eq!(crate_deps(&m, "app", "other"), CrateDeps::default());
     }
 }
