@@ -42,6 +42,10 @@ mod tests {
             assert!(!out.contains(placeholder), "left {placeholder}");
         }
         assert!(!out.contains("--features bench"));
+        assert_eq!(out.matches("clean: false").count(), 1);
+        let head = out.find("pull_request.head.sha").unwrap();
+        let clean = out.find("clean: false").unwrap();
+        assert!(clean > head && out[head..clean].lines().count() <= 2);
         assert_eq!(
             out.matches("if: steps.base.outputs.skip != 'true'").count(),
             2

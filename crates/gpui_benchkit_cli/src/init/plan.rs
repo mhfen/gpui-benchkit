@@ -204,10 +204,37 @@ fn header_name(line: &str) -> Option<String> {
     Some(inner.replace(['"', '\''], "").replace(' ', ""))
 }
 
-/// Splits `key = value` and strips a trailing comment from the value.
+/// Splits `key = value`; the value is trimmed but trailing comments are kept.
 fn key_value(line: &str) -> Option<(&str, &str)> {
     let (key, value) = line.split_once('=')?;
     Some((key.trim(), value.trim()))
+}
+
+/// True when `[workspace.dependencies]` declares `name` (also as a dotted key).
+pub fn workspace_declares(root_manifest: &str, name: &str) -> bool {
+    let mut in_table = false;
+    for line in root_manifest.lines() {
+        if let Some(header) = header_name(line) {
+            in_table = header == "workspace.dependencies";
+            continue;
+        }
+        if !in_table {
+            continue;
+        }
+        let Some((key, _)) = key_value(line) else {
+            continue;
+        };
+        let key = key
+            .split('.')
+            .next()
+            .unwrap_or(key)
+            .trim()
+            .trim_matches(['"', '\'']);
+        if key == name {
+            return true;
+        }
+    }
+    false
 }
 
 fn unquote(value: &str) -> &str {
@@ -414,6 +441,20 @@ pub fn preflight(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn workspace_declares_checks_table_and_exact_key() {
+        let m = "[workspace]\nmembers = []\n\n[workspace.dependencies]\ngpui_platform = \"0.3\"\nserde.workspace = true\n\n[dependencies]\ngpui = \"0.3\"\n";
+        assert!(workspace_declares(m, "gpui_platform"));
+        assert!(!workspace_declares(m, "gpui"), "prefix must not match");
+        assert!(!workspace_declares(m, "tokio"));
+        let dotted = "[workspace.dependencies]\ngpui.version = \"0.3\"\n";
+        assert!(workspace_declares(dotted, "gpui"));
+        assert!(!workspace_declares("[package]\nname = \"a\"\n", "gpui"));
+        let other_table =
+            "[workspace.dependencies]\nx = \"1\"\n[patch.crates-io]\ngpui = \"0.3\"\n";
+        assert!(!workspace_declares(other_table, "gpui"));
+    }
+
     use super::*;
 
     const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";

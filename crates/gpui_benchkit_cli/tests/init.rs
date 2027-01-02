@@ -140,7 +140,27 @@ fn forced_failure_rolls_back() {
         "{}",
         text(&out.stderr)
     );
+    assert!(
+        text(&out.stderr).contains("forced failure"),
+        "{}",
+        text(&out.stderr)
+    );
     assert_eq!(snapshot(&app), before);
+}
+
+#[test]
+fn missing_cargo_reports_spawn_failure() {
+    let tmp = Temp::new("nocargo");
+    let app = new_app(&tmp.0, "app", "gpui = \"0.3\"\n", true);
+    let out = run({
+        let mut c = init_cmd(&app, &[]);
+        c.env("CARGO", "/nonexistent");
+        c
+    });
+    assert_eq!(out.status.code(), Some(2));
+    let err = text(&out.stderr);
+    assert!(err.contains("cannot run /nonexistent"), "{err}");
+    assert!(!err.contains("needs 1.62"), "{err}");
 }
 
 #[test]
@@ -308,4 +328,51 @@ fn init_workspace_inherited_gpui() {
         text(&out.stderr)
     );
     assert!(root.join("crates/app/benches/frame.rs").is_file());
+}
+
+#[test]
+#[ignore = "network"]
+fn init_keeps_workspace_inherited_dev_deps() {
+    let tmp = Temp::new("keep");
+    let root = tmp.0.join("ws");
+    fs::create_dir_all(root.join("app/src")).unwrap();
+    fs::write(root.join("app/src/main.rs"), "fn main() {}\n").unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        format!(
+            "[workspace]\nmembers = [\"app\"]\nresolver = \"2\"\n\n[workspace.dependencies]\ngpui = \"0.3\"\ngpui_platform = \"0.3\"\n{}",
+            patch_table()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        root.join("app/Cargo.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\ngpui.workspace = true\n\n[dev-dependencies]\ngpui = { workspace = true, features = [\"test-support\"] }\n",
+    )
+    .unwrap();
+
+    let out = run(init_cmd(&root, &["-p", "app"]));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    let manifest = fs::read_to_string(root.join("app/Cargo.toml")).unwrap();
+    let dev = manifest.split("[dev-dependencies]").nth(1).unwrap();
+    let line = |name: &str| -> String {
+        dev.lines()
+            .find(|l| l.trim_start().starts_with(&format!("{name} ")))
+            .unwrap_or_else(|| panic!("no {name} in {manifest}"))
+            .to_string()
+    };
+    let gpui = line("gpui");
+    assert!(gpui.contains("workspace = true"), "{gpui}");
+    assert!(
+        gpui.contains("bench-support") && gpui.contains("test-support"),
+        "{gpui}"
+    );
+    let platform = line("gpui_platform");
+    assert!(platform.contains("workspace = true"), "{platform}");
 }

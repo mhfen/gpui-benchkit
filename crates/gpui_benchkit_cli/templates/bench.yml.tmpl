@@ -26,6 +26,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          clean: false
       - name: Bench head
         if: steps.base.outputs.skip != 'true'
         run: |

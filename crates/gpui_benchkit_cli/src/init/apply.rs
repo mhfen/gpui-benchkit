@@ -3,13 +3,14 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
 use super::plan::{
-    append_bench, find_target, patch_crates_io, preflight, validate_name, GitRef, GpuiSource,
-    Target, GPUI_REQ,
+    append_bench, find_target, patch_crates_io, preflight, validate_name, workspace_declares,
+    GitRef, GpuiSource, Target, GPUI_REQ,
 };
 use super::templates::{render_bench, render_workflow};
 use super::Options;
@@ -21,8 +22,7 @@ const KIT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub fn run(opts: &Options) -> Result<i32, String> {
     validate_name(&opts.name)?;
     let manifest_arg = opts.manifest_path.as_ref();
-    cargo(&["add", "--help"], None, None)
-        .map_err(|e| format!("this cargo has no `cargo add` (needs 1.62+); upgrade cargo\n{e}"))?;
+    check_cargo_add()?;
     let meta_text = cargo(
         &["metadata", "--format-version", "1", "--no-deps"],
         manifest_arg,
@@ -51,7 +51,25 @@ pub fn run(opts: &Options) -> Result<i32, String> {
     let platform_req = format!("gpui_platform@{GPUI_REQ}");
     let mut adds: Vec<Vec<String>> =
         vec![add_args(&target.package, &[&kit, "--features", "bench"])];
+    let root_text = read(&target.workspace_root.join("Cargo.toml"))?;
+    let inherit_gpui = workspace_declares(&root_text, "gpui");
+    let inherit_platform = workspace_declares(&root_text, "gpui_platform");
     match &target.gpui {
+        // Without a source, cargo keeps `workspace = true` on the member line.
+        _ if inherit_gpui || inherit_platform => {
+            let gpui_args: &[&str] = if inherit_gpui {
+                &["gpui", "--features", "bench-support"]
+            } else {
+                &[&gpui_req, "--features", "bench-support"]
+            };
+            let platform_args: &[&str] = if inherit_platform {
+                &["gpui_platform", "--features", "font-kit"]
+            } else {
+                &[&platform_req, "--features", "font-kit"]
+            };
+            adds.push(add_args(&target.package, gpui_args));
+            adds.push(add_args(&target.package, platform_args));
+        }
         GpuiSource::CratesIo { .. } => {
             adds.push(add_args(
                 &target.package,
@@ -194,6 +212,18 @@ pub fn run(opts: &Options) -> Result<i32, String> {
         target.package, opts.name
     );
     Ok(0)
+}
+
+fn check_cargo_add() -> Result<(), String> {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    match Command::new(&cargo).args(["add", "--help"]).output() {
+        Err(e) => Err(format!("cannot run {cargo} ({e}); is it on PATH?")),
+        Ok(out) if !out.status.success() => Err(format!(
+            "this cargo has no `cargo add` (needs 1.62+); upgrade cargo\n{}",
+            String::from_utf8_lossy(&out.stderr).trim_end()
+        )),
+        Ok(_) => Ok(()),
+    }
 }
 
 fn add_args(package: &str, rest: &[&str]) -> Vec<String> {
