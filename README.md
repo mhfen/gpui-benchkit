@@ -59,6 +59,18 @@ The rounded quads cost about 5× the plain ones for the same 2,000 entities: gpu
 
 ## Add it to your app
 
+```sh
+cargo install gpui_benchkit_cli
+gpui-benchkit init -p my_app
+cargo bench -p my_app --bench frame -- --test
+```
+
+`init` adds the dev-dependencies with `cargo add`, appends a `[[bench]]` table, and writes `benches/frame.rs` (a sample grid view with a marked spot for your own view) and `.github/workflows/bench.yml`. `--name` picks another bench name, and `--dry-run` prints the changes without writing anything. If your app pins gpui by git, `init` uses the same url and rev and adds the matching `[patch.crates-io]` entries. It checks everything in a staged copy first, refuses to overwrite files or tables, and changes nothing on any error.
+
+The generated workflow skips the compare on the PR that adds the bench, because the base has no bench yet.
+
+### Manual setup
+
 ```toml
 [dev-dependencies]
 gpui_benchkit = { version = "0.4", features = ["bench"] }
@@ -68,10 +80,6 @@ gpui_platform = { version = "0.3", features = ["font-kit"] }
 [[bench]]
 name = "frame"
 harness = false
-```
-
-```sh
-cargo install gpui_benchkit_cli
 ```
 
 The `font-kit` feature is required. Without it, text renders blank and tests still pass; `gpui-benchkit doctor` catches it.
@@ -145,6 +153,7 @@ Run each command from your app's workspace.
 | `report --log FILE` | Merges criterion output and gpui's stderr log into `results.json`. Refuses scenarios that failed or didn't prove a declared claim. |
 | `compare BASE NEW` | Gates CPU time, allocations, bytes per frame, batches and input latency. Exits 1 on a regression past `--threshold` (default 5%), and 2 when the files come from different machines, GPUs or gpui revisions. `--markdown` prints a GitHub table. |
 | `doctor` | Finds gpui setup mistakes that fail silently, e.g. missing `font-kit`. On Linux it also checks the Vulkan driver and the X11/Wayland features. |
+| `init` | Adds the kit to your app: dev-dependencies, a `[[bench]]` table, a sample bench and a PR workflow. `--dry-run` prints the changes and writes nothing. |
 
 `report` reads `Cargo.lock` from the nearest parent directory, and bench output from `$CARGO_TARGET_DIR` or `target/`.
 
@@ -168,7 +177,7 @@ jobs:
       - run: cargo install --locked gpui_benchkit_cli --version =0.4.0
       - name: Bench base
         run: |
-          mkdir -p target && cargo bench -p my_app --features bench --bench frame 2>&1 | tee target/bench.log
+          mkdir -p target && cargo bench -p my_app --bench frame 2>&1 | tee target/bench.log
           gpui-benchkit report --log target/bench.log --out "$RUNNER_TEMP/base.json"
           rm -rf target/benchkit
       - uses: actions/checkout@v7
@@ -176,7 +185,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
       - name: Bench head
         run: |
-          cargo bench -p my_app --features bench --bench frame 2>&1 | tee target/bench.log
+          cargo bench -p my_app --bench frame 2>&1 | tee target/bench.log
           gpui-benchkit report --log target/bench.log --out "$RUNNER_TEMP/new.json"
       - uses: mhfen/gpui-benchkit@v0.4.0
         with:
