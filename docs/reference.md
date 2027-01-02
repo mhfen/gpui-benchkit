@@ -80,6 +80,8 @@ Exit codes: 0 ok or warnings, 1 error, 2 cargo failed.
 
 `report` asks the OS for the GPU and records it as `machine.gpu` (`{name, driver}`), because gpui 0.3 exposes no adapter info for bench windows. macOS uses `system_profiler SPDisplaysDataType`, where the driver is the Metal family. Linux uses `vulkaninfo --summary` (the first non-CPU device), else `/sys/class/drm` PCI ids and the kernel driver. With several GPUs, the OS answer can differ from the adapter gpui's renderer chose. Failed detection gives `null` and a stderr note, and `compare` then only notes the gap.
 
+On Windows, `report` uses PowerShell `Get-CimInstance` for the computer model and all video controllers. It sorts controllers by name and driver version and joins each list with ` + ` so enumeration order does not affect comparisons.
+
 The sysfs fallback names the GPU differently (`pci 8086:9a49`) from `vulkaninfo`. Installing or removing `vulkan-tools` on a machine can therefore trip the GPU refusal: install `vulkan-tools` everywhere or pass `--force`.
 
 ## Parsed numbers
