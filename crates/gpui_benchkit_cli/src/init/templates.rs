@@ -37,7 +37,9 @@ mod tests {
         assert!(out.contains("--bench frame"));
         assert!(out.contains("--version =0.4.0"));
         assert!(out.contains("mhfen/gpui-benchkit@v0.4.0"));
-        assert!(out.contains("test -f \"crates/app/benches/frame.rs\""));
+        assert_eq!(out.matches("crates/app/benches/frame.rs").count(), 1);
+        assert!(out.contains("BENCH_PATH: 'crates/app/benches/frame.rs'"));
+        assert!(out.contains("test -f \"$BENCH_PATH\""));
         for placeholder in ["{{package}}", "{{bench}}", "{{bench_path}}", "{{version}}"] {
             assert!(!out.contains(placeholder), "left {placeholder}");
         }
