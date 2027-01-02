@@ -460,7 +460,14 @@ fn create_dirs(dir: &Path, created: &mut Vec<PathBuf>) -> Result<(), String> {
     Ok(())
 }
 
-fn write_change(change: &Change) -> Result<(), String> {
+type WriteFn = fn(&mut fs::File, &[u8]) -> std::io::Result<()>;
+
+fn write_all_bytes(file: &mut fs::File, contents: &[u8]) -> std::io::Result<()> {
+    file.write_all(contents)
+}
+
+/// A file this call created is removed again if writing its contents fails.
+fn write_change(change: &Change, write: WriteFn) -> Result<(), String> {
     let mut opts = fs::OpenOptions::new();
     match change.expected {
         Some(_) => opts.write(true).truncate(true),
@@ -475,13 +482,27 @@ fn write_change(change: &Change) -> Result<(), String> {
         ),
         _ => format!("writing {}: {e}", path.display()),
     })?;
-    file.write_all(&change.contents)
-        .map_err(|e| format!("writing {}: {e}", path.display()))
+    write(&mut file, &change.contents).map_err(|e| {
+        let mut msg = format!("writing {}: {e}", path.display());
+        if change.expected.is_none() {
+            if let Err(rm) = fs::remove_file(path) {
+                msg.push_str(&format!(
+                    "\ncould not remove partial {}: {rm}",
+                    path.display()
+                ));
+            }
+        }
+        msg
+    })
 }
 
 /// Writes every change; on any error restores replaced files and removes only the
 /// files and directories this run created.
 fn apply(changes: &[Change]) -> Result<(), String> {
+    apply_with(changes, write_all_bytes)
+}
+
+fn apply_with(changes: &[Change], write: WriteFn) -> Result<(), String> {
     for change in changes {
         let Some(expected) = &change.expected else {
             continue;
@@ -510,10 +531,10 @@ fn apply(changes: &[Change]) -> Result<(), String> {
             match &change.expected {
                 Some(old) => {
                     done.push((&change.path, Some(old)));
-                    write_change(change)?;
+                    write_change(change, write)?;
                 }
                 None => {
-                    write_change(change)?;
+                    write_change(change, write)?;
                     done.push((&change.path, None));
                 }
             }
@@ -674,11 +695,10 @@ mod tests {
     }
 
     #[test]
-    fn rollback_never_removes_a_dir_that_gained_files() {
+    fn rollback_keeps_preexisting_dir_that_gained_a_file() {
         let dir = scratch("nonempty");
         let blocker = dir.join("blocker");
         fs::write(&blocker, "x").unwrap();
-        // The failing change creates .github first; an unrelated file inside must survive.
         let changes = [
             create(dir.join(".github/workflows/bench.yml"), b"wf"),
             create(blocker.join("x"), b"fail"),
@@ -691,6 +711,49 @@ mod tests {
             "mine"
         );
         assert!(!dir.join(".github/workflows").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rollback_keeps_created_dir_that_gained_a_foreign_file() {
+        let dir = scratch("foreign");
+        let changes = [
+            create(dir.join("newdir/a.rs"), b"a"),
+            create(dir.join("newdir/b.rs"), b"b"),
+        ];
+        // Stands in for another process dropping a file into the new dir mid-run.
+        fn foreign_then_fail(file: &mut fs::File, contents: &[u8]) -> std::io::Result<()> {
+            if contents == b"b" {
+                let dir = std::env::var_os("BENCHKIT_TEST_DIR").unwrap();
+                fs::write(Path::new(&dir).join("newdir/foreign.txt"), "theirs")?;
+                return Err(std::io::Error::other("disk full"));
+            }
+            file.write_all(contents)
+        }
+        std::env::set_var("BENCHKIT_TEST_DIR", &dir);
+        let err = apply_with(&changes, foreign_then_fail).unwrap_err();
+        assert!(err.contains("could not remove"), "{err}");
+        assert_eq!(
+            fs::read_to_string(dir.join("newdir/foreign.txt")).unwrap(),
+            "theirs"
+        );
+        assert!(!dir.join("newdir/a.rs").exists());
+        assert!(!dir.join("newdir/b.rs").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn failed_write_after_create_leaves_no_partial_file() {
+        let dir = scratch("partial");
+        fn half_then_fail(file: &mut fs::File, contents: &[u8]) -> std::io::Result<()> {
+            file.write_all(&contents[..1])?;
+            Err(std::io::Error::other("disk full"))
+        }
+        let changes = [create(dir.join("benches/frame.rs"), b"bench")];
+        let err = apply_with(&changes, half_then_fail).unwrap_err();
+        assert!(err.contains("disk full"), "{err}");
+        assert!(!dir.join("benches/frame.rs").exists());
+        assert!(!dir.join("benches").exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 
