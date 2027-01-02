@@ -194,6 +194,224 @@ fn git_source(git: &str) -> GpuiSource {
     }
 }
 
+fn header_name(line: &str) -> Option<String> {
+    let t = line.trim();
+    if !t.starts_with('[') {
+        return None;
+    }
+    let t = t.split('#').next().unwrap_or(t).trim();
+    let inner = t.trim_start_matches('[').trim_end_matches(']');
+    Some(inner.replace(['"', '\''], "").replace(' ', ""))
+}
+
+/// Splits `key = value` and strips a trailing comment from the value.
+fn key_value(line: &str) -> Option<(&str, &str)> {
+    let (key, value) = line.split_once('=')?;
+    Some((key.trim(), value.trim()))
+}
+
+fn unquote(value: &str) -> &str {
+    let v = value.trim();
+    for q in ['"', '\''] {
+        if let Some(inner) = v.strip_prefix(q).and_then(|r| r.strip_suffix(q)) {
+            return inner.trim();
+        }
+    }
+    v
+}
+
+pub fn has_bench_named(manifest: &str, name: &str) -> bool {
+    let mut in_bench = false;
+    for line in manifest.lines() {
+        if let Some(h) = header_name(line) {
+            in_bench = line.trim_start().starts_with("[[") && h == "bench";
+            continue;
+        }
+        if !in_bench {
+            continue;
+        }
+        if let Some(("name", value)) = key_value(line) {
+            let value = value.split('#').next().unwrap_or(value);
+            if unquote(value) == name {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn append_bench(manifest: &str, name: &str) -> String {
+    let mut out = manifest.to_string();
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(&format!(
+        "\n[[bench]]\nname = \"{name}\"\nharness = false\n"
+    ));
+    out
+}
+
+fn ref_pair(reference: &GitRef) -> Option<(&'static str, &str)> {
+    match reference {
+        GitRef::Rev(v) => Some(("rev", v)),
+        GitRef::Branch(v) => Some(("branch", v)),
+        GitRef::Tag(v) => Some(("tag", v)),
+        GitRef::DefaultBranch => None,
+    }
+}
+
+fn patch_entry(krate: &str, url: &str, reference: &GitRef) -> String {
+    match ref_pair(reference) {
+        Some((key, value)) => {
+            format!("{krate} = {{ git = \"{url}\", {key} = \"{value}\" }}")
+        }
+        None => format!("{krate} = {{ git = \"{url}\" }}"),
+    }
+}
+
+/// Parses the `k = "v"` pairs of a single-line inline table.
+fn inline_pairs(value: &str) -> Option<Vec<(String, String)>> {
+    let inner = value.split('#').next()?.trim();
+    let inner = inner.strip_prefix('{')?.strip_suffix('}')?;
+    inner
+        .split(',')
+        .filter(|part| !part.trim().is_empty())
+        .map(|part| {
+            let (k, v) = key_value(part)?;
+            Some((k.to_string(), unquote(v).to_string()))
+        })
+        .collect()
+}
+
+fn entry_matches(value: &str, url: &str, reference: &GitRef) -> bool {
+    let Some(pairs) = inline_pairs(value) else {
+        return false;
+    };
+    let mut want = vec![("git".to_string(), url.to_string())];
+    if let Some((key, v)) = ref_pair(reference) {
+        want.push((key.to_string(), v.to_string()));
+    }
+    let mut have = pairs;
+    have.sort();
+    want.sort();
+    have == want
+}
+
+pub fn patch_crates_io(
+    root_manifest: &str,
+    url: &str,
+    reference: &GitRef,
+) -> Result<Option<String>, String> {
+    let lines: Vec<&str> = root_manifest.split_inclusive('\n').collect();
+    let mut header_at = None;
+    let mut in_patch = false;
+    let mut found = [false; 2];
+    let crates = ["gpui", "gpui_platform"];
+    for (i, line) in lines.iter().enumerate() {
+        if let Some(h) = header_name(line) {
+            in_patch = false;
+            if h == "patch.crates-io" {
+                if header_at.is_some() {
+                    return Err(format!(
+                        "multiple [patch.crates-io] tables in the workspace manifest; {MANUAL_STEPS}"
+                    ));
+                }
+                header_at = Some(i);
+                in_patch = true;
+            } else if h == "patch" || h.starts_with("patch.crates-io.") {
+                return Err(format!(
+                    "unsupported [{h}] layout in the workspace manifest; {MANUAL_STEPS}"
+                ));
+            }
+            continue;
+        }
+        let Some((key, value)) = key_value(line) else {
+            continue;
+        };
+        let key_norm = key.replace(['"', '\''], "");
+        if key_norm == "patch" || key_norm.starts_with("patch.") {
+            return Err(format!(
+                "unsupported inline or dotted `patch` key in the workspace manifest; {MANUAL_STEPS}"
+            ));
+        }
+        if !in_patch {
+            continue;
+        }
+        let Some(idx) = crates.iter().position(|c| *c == key_norm) else {
+            continue;
+        };
+        if !entry_matches(value, url, reference) {
+            return Err(format!(
+                "[patch.crates-io] already has `{}`, which conflicts with wanted `{}`; {MANUAL_STEPS}",
+                line.trim(),
+                patch_entry(crates[idx], url, reference)
+            ));
+        }
+        found[idx] = true;
+    }
+    if found.iter().all(|f| *f) {
+        return Ok(None);
+    }
+    let missing: String = crates
+        .iter()
+        .zip(found)
+        .filter(|(_, f)| !f)
+        .map(|(c, _)| format!("{}\n", patch_entry(c, url, reference)))
+        .collect();
+
+    let Some(at) = header_at else {
+        let mut out = root_manifest.to_string();
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str(&format!("\n[patch.crates-io]\n{missing}"));
+        return Ok(Some(out));
+    };
+    let mut out = String::new();
+    for (i, line) in lines.iter().enumerate() {
+        out.push_str(line);
+        if i == at {
+            if !line.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(&missing);
+        }
+    }
+    Ok(Some(out))
+}
+
+pub fn preflight(
+    target: &Target,
+    name: &str,
+    exists: &dyn Fn(&Path) -> bool,
+    manifest: &str,
+) -> Result<(), String> {
+    let bench_file = target
+        .package_dir
+        .join("benches")
+        .join(format!("{name}.rs"));
+    if exists(&bench_file) {
+        return Err(format!(
+            "{} already exists; pass a different --name or remove it",
+            bench_file.display()
+        ));
+    }
+    let workflow = target.workspace_root.join(".github/workflows/bench.yml");
+    if exists(&workflow) {
+        return Err(format!(
+            "{} already exists; remove it or follow the manual steps in the README",
+            workflow.display()
+        ));
+    }
+    if has_bench_named(manifest, name) {
+        return Err(format!(
+            "{} already declares [[bench]] `{name}`; pass a different --name",
+            target.manifest.display()
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -367,5 +585,140 @@ mod tests {
         for bad in ["../frame", "a;b", "-x", "", "a b"] {
             assert!(validate_name(bad).is_err(), "{bad:?}");
         }
+    }
+
+    const URL: &str = "https://github.com/zed-industries/gpui";
+
+    fn rev() -> GitRef {
+        GitRef::Rev("dae5f99".into())
+    }
+
+    const GPUI_LINE: &str =
+        r#"gpui = { git = "https://github.com/zed-industries/gpui", rev = "dae5f99" }"#;
+    const PLATFORM_LINE: &str =
+        r#"gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "dae5f99" }"#;
+
+    #[test]
+    fn has_bench_named_finds_table() {
+        let m = "[package]\nname = \"frame\"\n\n[[bench]]\nname = \"frame\"\nharness = false\n";
+        assert!(has_bench_named(m, "frame"));
+        assert!(!has_bench_named(m, "other"));
+        assert!(has_bench_named("[[bench]]\nname=\"frame\"\n", "frame"));
+        assert!(has_bench_named(
+            "[[bench]]\n  name  =  'frame'  # c\n",
+            "frame"
+        ));
+        assert!(!has_bench_named("[package]\nname = \"frame\"\n", "frame"));
+    }
+
+    #[test]
+    fn append_bench_appends_table() {
+        let want = "[package]\nname = \"a\"\n\n[[bench]]\nname = \"frame\"\nharness = false\n";
+        assert_eq!(append_bench("[package]\nname = \"a\"\n", "frame"), want);
+        assert_eq!(append_bench("[package]\nname = \"a\"", "frame"), want);
+    }
+
+    #[test]
+    fn patch_appends_table_when_missing() {
+        let out = patch_crates_io("[workspace]\nmembers = []\n", URL, &rev())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            out,
+            format!(
+                "[workspace]\nmembers = []\n\n[patch.crates-io]\n{GPUI_LINE}\n{PLATFORM_LINE}\n"
+            )
+        );
+    }
+
+    #[test]
+    fn patch_insert_keeps_existing_lines() {
+        let m = "[patch.crates-io]\n# keep me\ngpui_benchkit = { path = \"../kit\" }\n\n[profile.dev]\nopt-level = 1\n";
+        let out = patch_crates_io(m, URL, &rev()).unwrap().unwrap();
+        assert_eq!(
+            out,
+            format!("[patch.crates-io]\n{GPUI_LINE}\n{PLATFORM_LINE}\n# keep me\ngpui_benchkit = {{ path = \"../kit\" }}\n\n[profile.dev]\nopt-level = 1\n")
+        );
+        assert_eq!(out.matches("[patch.crates-io]").count(), 1);
+    }
+
+    #[test]
+    fn patch_inserts_only_missing_entry() {
+        let m = format!("[patch.crates-io]\n{GPUI_LINE}\n");
+        let out = patch_crates_io(&m, URL, &rev()).unwrap().unwrap();
+        assert_eq!(
+            out,
+            format!("[patch.crates-io]\n{PLATFORM_LINE}\n{GPUI_LINE}\n")
+        );
+    }
+
+    #[test]
+    fn patch_matching_is_noop() {
+        let m = format!(
+            "[patch.crates-io]\n{GPUI_LINE}\ngpui_platform = {{ git='{URL}' , rev = ' dae5f99 ' }}\n"
+        );
+        assert_eq!(patch_crates_io(&m, URL, &rev()), Ok(None));
+    }
+
+    #[test]
+    fn patch_conflict_errors() {
+        let m = "[patch.crates-io]\ngpui = { git = \"https://github.com/zed-industries/gpui\", rev = \"other11\" }\n";
+        let err = patch_crates_io(m, URL, &rev()).unwrap_err();
+        assert!(err.contains("other11"), "{err}");
+        assert!(err.contains("dae5f99"), "{err}");
+        let other_key = "[patch.crates-io]\ngpui = { git = \"https://github.com/zed-industries/gpui\", branch = \"dae5f99\" }\n";
+        assert!(patch_crates_io(other_key, URL, &rev()).is_err());
+    }
+
+    #[test]
+    fn patch_rejects_inline_and_dotted() {
+        let inline = "[workspace]\npatch = { crates-io = { gpui = { path = \"x\" } } }\n";
+        let dotted = "[workspace]\npatch.crates-io.gpui = { path = \"x\" }\n";
+        for m in [inline, dotted] {
+            let err = patch_crates_io(m, URL, &rev()).unwrap_err();
+            assert!(err.contains("manual"), "{err}");
+        }
+    }
+
+    #[test]
+    fn patch_uses_branch_and_tag_keys() {
+        let branch = patch_crates_io("", URL, &GitRef::Branch("main".into()))
+            .unwrap()
+            .unwrap();
+        assert!(branch.contains(&format!("gpui = {{ git = \"{URL}\", branch = \"main\" }}")));
+        let tag = patch_crates_io("", URL, &GitRef::Tag("v1".into()))
+            .unwrap()
+            .unwrap();
+        assert!(tag.contains("tag = \"v1\""));
+        let default = patch_crates_io("", URL, &GitRef::DefaultBranch)
+            .unwrap()
+            .unwrap();
+        assert!(default.contains(&format!("gpui = {{ git = \"{URL}\" }}")));
+        let again = patch_crates_io(&default, URL, &GitRef::DefaultBranch);
+        assert_eq!(again, Ok(None));
+    }
+
+    #[test]
+    fn preflight_errors() {
+        let target = Target {
+            package: "app".into(),
+            package_dir: PathBuf::from("/w/app"),
+            workspace_root: PathBuf::from("/w"),
+            manifest: PathBuf::from("/w/app/Cargo.toml"),
+            gpui: GpuiSource::CratesIo { req: "0.3".into() },
+        };
+        let none = |_: &Path| false;
+        assert_eq!(preflight(&target, "frame", &none, "[package]\n"), Ok(()));
+
+        let bench = |p: &Path| p == Path::new("/w/app/benches/frame.rs");
+        let err = preflight(&target, "frame", &bench, "").unwrap_err();
+        assert!(err.contains("/w/app/benches/frame.rs"), "{err}");
+
+        let wf = |p: &Path| p == Path::new("/w/.github/workflows/bench.yml");
+        let err = preflight(&target, "frame", &wf, "").unwrap_err();
+        assert!(err.contains("/w/.github/workflows/bench.yml"), "{err}");
+
+        let err = preflight(&target, "frame", &none, "[[bench]]\nname = \"frame\"\n").unwrap_err();
+        assert!(err.contains("[[bench]]"), "{err}");
     }
 }
