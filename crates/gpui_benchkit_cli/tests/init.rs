@@ -232,9 +232,14 @@ fn git_pinned_abbreviated_rev_with_existing_patch() {
         "{manifest}"
     );
 
+    assert_same_gpui(&app);
+}
+
+/// Asserts the app and the kit resolve one `gpui` package each, and the same one.
+fn assert_same_gpui(dir: &Path) {
     let meta = run({
         let mut c = cargo();
-        c.current_dir(&app)
+        c.current_dir(dir)
             .args(["metadata", "--format-version", "1"]);
         c
     });
@@ -258,6 +263,96 @@ fn git_pinned_abbreviated_rev_with_existing_patch() {
     let kit_gpui = gpui_dep_of("/gpui_benchkit#");
     assert_eq!(app_gpui.len(), 1, "{app_gpui:?}");
     assert_eq!(app_gpui, kit_gpui);
+}
+
+const GIT_GPUI: &str = "{ git = \"https://github.com/zed-industries/gpui\", rev = \"dae5f99\" }";
+
+/// A one-member workspace at `ws/app` with the given root and app dependency tables.
+fn mixed_workspace(tmp: &Temp, ws_deps: &str, app_deps: &str) -> PathBuf {
+    let root = tmp.0.join("ws");
+    fs::create_dir_all(root.join("app/src")).unwrap();
+    fs::write(root.join("app/src/main.rs"), "fn main() {}\n").unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        format!(
+            "[workspace]\nmembers = [\"app\"]\nresolver = \"2\"\n\n[workspace.dependencies]\n{ws_deps}{}",
+            patch_table()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        root.join("app/Cargo.toml"),
+        format!(
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n{app_deps}"
+        ),
+    )
+    .unwrap();
+    root
+}
+
+fn init_ok(root: &Path) {
+    let out = run(init_cmd(root, &["-p", "app"]));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+}
+
+#[test]
+#[ignore = "network"]
+fn init_mixed_workspace_platform_app_git_gpui() {
+    let tmp = Temp::new("mixed1");
+    let root = mixed_workspace(
+        &tmp,
+        "gpui_platform = \"0.3\"\n",
+        &format!("gpui = {GIT_GPUI}\n"),
+    );
+    init_ok(&root);
+    assert_same_gpui(&root);
+}
+
+#[test]
+#[ignore = "network"]
+fn init_mixed_workspace_gpui_app_git_platform() {
+    let tmp = Temp::new("mixed2");
+    let root = mixed_workspace(
+        &tmp,
+        "gpui = \"0.3\"\n",
+        &format!("gpui.workspace = true\ngpui_platform = {GIT_GPUI}\n"),
+    );
+    init_ok(&root);
+    assert_same_gpui(&root);
+}
+
+#[test]
+#[ignore = "network"]
+fn init_keeps_exact_dev_dependency_pin() {
+    let tmp = Temp::new("pin");
+    let app = new_app(
+        &tmp.0,
+        "app",
+        "gpui = \"0.3\"\n\n[dev-dependencies]\ngpui = \"=0.3.0\"\n",
+        true,
+    );
+    let out = run(init_cmd(&app, &[]));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    let manifest = fs::read_to_string(app.join("Cargo.toml")).unwrap();
+    let dev = manifest.split("[dev-dependencies]").nth(1).unwrap();
+    let line = dev
+        .lines()
+        .find(|l| l.starts_with("gpui "))
+        .unwrap_or_else(|| panic!("no gpui in {manifest}"));
+    assert!(line.contains("=0.3.0"), "{line}");
+    assert!(line.contains("bench-support"), "{line}");
 }
 
 #[test]
