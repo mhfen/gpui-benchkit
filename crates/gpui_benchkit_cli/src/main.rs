@@ -1,7 +1,6 @@
 mod compare;
 mod criterion;
 mod doctor;
-#[allow(dead_code)] // Task 5 wires the init subcommand
 mod init;
 mod report;
 mod results;
@@ -15,6 +14,7 @@ const USAGE: &str = "usage: gpui-benchkit report [--target DIR] [--lockfile PATH
                               [--scaling-factor F=1.5]
        gpui-benchkit compare BASE NEW [--threshold PCT=5] [--noise-floor-ms MS=0.05] [--gpu] [--force] [--markdown]
        gpui-benchkit doctor [--manifest-path P] [--json] [--verbose]
+       gpui-benchkit init [-p PACKAGE] [--name NAME=frame] [--dry-run] [--manifest-path P]
        gpui-benchkit --version
 
   --target       dir holding benchkit/ and criterion/; default $CARGO_TARGET_DIR, else <lockfile's
@@ -28,7 +28,8 @@ const USAGE: &str = "usage: gpui-benchkit report [--target DIR] [--lockfile PATH
   --markdown     print compare's result as a GitHub-flavored markdown table (refusals too); verdicts and
                  exit codes are unchanged
   compare exit codes: 0 no regression, 1 regression, 2 refused or invalid input
-  doctor exit codes: 0 no errors (warnings allowed), 1 error finding, 2 cargo failed or bad input";
+  doctor exit codes: 0 no errors (warnings allowed), 1 error finding, 2 cargo failed or bad input
+  init exit codes: 0 done, 2 refused or cargo failed";
 
 /// `None` means help was requested.
 fn parse_report_args(
@@ -131,6 +132,33 @@ fn parse_doctor_args(
     Ok(Some(opts))
 }
 
+fn parse_init_args(args: impl Iterator<Item = String>) -> Result<Option<init::Options>, String> {
+    let mut opts = init::Options {
+        package: None,
+        name: "frame".to_string(),
+        dry_run: false,
+        manifest_path: None,
+    };
+    let mut args = args;
+    while let Some(arg) = args.next() {
+        let mut value = |name: &str| {
+            args.next()
+                .ok_or_else(|| format!("{name} needs a value\n{USAGE}"))
+        };
+        match arg.as_str() {
+            "-p" | "--package" => opts.package = Some(value("--package")?),
+            "--name" => opts.name = value("--name")?,
+            "--manifest-path" => {
+                opts.manifest_path = Some(PathBuf::from(value("--manifest-path")?))
+            }
+            "--dry-run" => opts.dry_run = true,
+            "--help" | "-h" => return Ok(None),
+            other => return Err(format!("unknown argument `{other}`\n{USAGE}")),
+        }
+    }
+    Ok(Some(opts))
+}
+
 fn dispatch(mut args: impl Iterator<Item = String>) -> Result<i32, String> {
     match args.next().as_deref() {
         Some("report") => match parse_report_args(args)? {
@@ -153,6 +181,10 @@ fn dispatch(mut args: impl Iterator<Item = String>) -> Result<i32, String> {
         }
         Some("doctor") => match parse_doctor_args(args)? {
             Some(o) => doctor::run(&o),
+            None => help(),
+        },
+        Some("init") => match parse_init_args(args)? {
+            Some(o) => init::run(&o),
             None => help(),
         },
         Some("--help" | "-h") => help(),
@@ -252,6 +284,29 @@ mod tests {
     }
 
     #[test]
+    fn init_args_parse_flags_and_defaults() {
+        let o = parse_init_args(args(&[])).unwrap().unwrap();
+        assert_eq!((o.name.as_str(), o.dry_run), ("frame", false));
+        assert!(o.package.is_none() && o.manifest_path.is_none());
+        let o = parse_init_args(args(&[
+            "-p",
+            "app",
+            "--name",
+            "hot",
+            "--dry-run",
+            "--manifest-path",
+            "x/Cargo.toml",
+        ]))
+        .unwrap()
+        .unwrap();
+        assert_eq!(o.package.as_deref(), Some("app"));
+        assert_eq!((o.name.as_str(), o.dry_run), ("hot", true));
+        assert_eq!(o.manifest_path, Some("x/Cargo.toml".into()));
+        assert!(parse_init_args(args(&["--name"])).is_err());
+        assert!(parse_init_args(args(&["--bogus"])).is_err());
+    }
+
+    #[test]
     fn help_flags_succeed_for_every_command() {
         for cmd in [
             &["--help"][..],
@@ -259,6 +314,7 @@ mod tests {
             &["report", "-h"],
             &["compare", "--help"],
             &["doctor", "-h"],
+            &["init", "--help"],
         ] {
             assert_eq!(dispatch(args(cmd)), Ok(0), "{cmd:?}");
         }

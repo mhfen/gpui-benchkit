@@ -4,7 +4,6 @@ pub mod templates;
 
 use std::path::PathBuf;
 
-#[allow(unused_imports)] // Task 5 wires dispatch
 pub use apply::run;
 
 pub struct Options {

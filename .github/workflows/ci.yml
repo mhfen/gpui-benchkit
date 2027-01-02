@@ -45,6 +45,42 @@ jobs:
           ! grep -q criterion <<<"$tree"
       - run: cargo test -p gpui_benchkit_overlay --features scene
 
+  init-e2e:
+    if: github.event_name != 'schedule'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: ${{ runner.os }}-cargo-
+      - run: cargo build -p gpui_benchkit_cli
+      - run: cargo test -p gpui_benchkit_cli --test init -- --ignored
+      - name: Fresh app gets a working frame bench
+        run: |
+          set -euo pipefail
+          kit="$PWD/crates/gpui_benchkit"
+          cli="$PWD/target/debug/gpui-benchkit"
+          cd "$RUNNER_TEMP"
+          cargo new --vcs none app
+          cd app
+          cat >> Cargo.toml <<EOF
+          gpui = "0.3"
+          gpui_platform = { version = "0.3", features = ["font-kit"] }
+
+          [patch.crates-io]
+          gpui_benchkit = { path = "$kit" }
+          EOF
+          "$cli" init
+          out=$(cargo bench -p app --bench frame -- --test 2>&1)
+          echo "$out"
+          grep -q '^Success$' <<<"$out"
+
   linux:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
