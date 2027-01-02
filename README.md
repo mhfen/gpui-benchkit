@@ -65,7 +65,7 @@ gpui-benchkit init -p my_app
 cargo bench -p my_app --bench frame -- --test
 ```
 
-`init` adds the dev-dependencies with `cargo add`, appends a `[[bench]]` table, and writes `benches/frame.rs` (a sample grid view with a marked spot for your own view) and `.github/workflows/bench.yml`. `--name` picks another bench name, and `--dry-run` prints the changes without writing anything. If your app pins gpui by git, `init` uses the same url and rev and adds the matching `[patch.crates-io]` entries. It checks everything in a staged copy first, refuses to overwrite files or tables, and changes nothing on any error.
+`init` adds the dev-dependencies with `cargo add`, appends a `[[bench]]` table, and writes `benches/frame.rs` (a sample grid view with a marked spot for your own view) and `.github/workflows/bench.yml`. `--name` picks another bench name, and `--dry-run` prints the changes without writing anything. If your app pins gpui by git, `init` uses the same url and rev and adds the matching `[patch.crates-io]` entries. It checks everything in a temporary copy first, refuses to overwrite files or tables, and changes nothing on any error.
 
 The generated workflow skips the compare on the PR that adds the bench, because the base has no bench yet.
 
@@ -183,6 +183,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          clean: false
       - name: Bench head
         run: |
           cargo bench -p my_app --bench frame 2>&1 | tee target/bench.log
