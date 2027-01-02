@@ -1,0 +1,47 @@
+//! Sample bench and PR workflow written by `init`.
+
+const BENCH: &str = include_str!("../../templates/bench.rs.tmpl");
+const WORKFLOW: &str = include_str!("../../templates/bench.yml.tmpl");
+
+pub fn render_bench(name: &str) -> String {
+    BENCH.replace("{{bench}}", name)
+}
+
+pub fn render_workflow(package: &str, bench: &str, bench_path: &str, version: &str) -> String {
+    WORKFLOW
+        .replace("{{package}}", package)
+        .replace("{{bench}}", bench)
+        .replace("{{bench_path}}", bench_path)
+        .replace("{{version}}", version)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn render_bench_substitutes() {
+        let out = render_bench("App");
+        assert!(out.contains("group = \"App\""));
+        assert!(out.contains("ScenarioSpec::new(\"App\""));
+        assert!(!out.contains("{{"));
+    }
+
+    #[test]
+    fn render_workflow_substitutes() {
+        let out = render_workflow("app", "frame", "crates/app/benches/frame.rs", "0.4.0");
+        assert!(out.contains("-p app"));
+        assert!(out.contains("--bench frame"));
+        assert!(out.contains("--version =0.4.0"));
+        assert!(out.contains("mhfen/gpui-benchkit@v0.4.0"));
+        assert!(out.contains("test -f \"crates/app/benches/frame.rs\""));
+        for placeholder in ["{{package}}", "{{bench}}", "{{bench_path}}", "{{version}}"] {
+            assert!(!out.contains(placeholder), "left {placeholder}");
+        }
+        assert!(!out.contains("--features bench"));
+        assert_eq!(
+            out.matches("if: steps.base.outputs.skip != 'true'").count(),
+            2
+        );
+    }
+}

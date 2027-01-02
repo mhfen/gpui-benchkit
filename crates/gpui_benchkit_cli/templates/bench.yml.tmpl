@@ -1,0 +1,38 @@
+name: bench
+on: pull_request
+permissions:
+  contents: read
+  pull-requests: write # PR comment
+jobs:
+  bench:
+    # A dedicated runner gives steadier numbers than a hosted one.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+      - run: cargo install --locked gpui_benchkit_cli --version ={{version}}
+      - name: Bench base
+        id: base
+        run: |
+          if ! test -f "{{bench_path}}"; then
+            echo "No base bench yet; skipping compare." >> "$GITHUB_STEP_SUMMARY"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          mkdir -p target && cargo bench -p {{package}} --bench {{bench}} 2>&1 | tee target/bench.log
+          gpui-benchkit report --log target/bench.log --out "$RUNNER_TEMP/base.json"
+          rm -rf target/benchkit
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Bench head
+        if: steps.base.outputs.skip != 'true'
+        run: |
+          cargo bench -p {{package}} --bench {{bench}} 2>&1 | tee target/bench.log
+          gpui-benchkit report --log target/bench.log --out "$RUNNER_TEMP/new.json"
+      - uses: mhfen/gpui-benchkit@v{{version}}
+        if: steps.base.outputs.skip != 'true'
+        with:
+          base: ${{ runner.temp }}/base.json
+          new: ${{ runner.temp }}/new.json

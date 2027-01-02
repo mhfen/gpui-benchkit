@@ -1,0 +1,71 @@
+//! Sample bench: a grid of quads that moves each frame.
+//!
+//! To bench your app, replace `GridView` with your root view:
+//!   |_clock, _window, _cx| MyView::new(..)          // build it
+//!   |view, frame, _window, _cx| view.tick(..)        // advance it one frame
+//! and adjust `validate` to check what your scene must hold.
+
+use gpui::{
+    canvas, div, fill, hsla, point, px, size, BenchAppContext, Bounds, Context, IntoElement,
+    ParentElement, Render, Styled, Window,
+};
+use gpui_benchkit::view::{bench_view, ScenarioSpec};
+
+const QUAD: f32 = 8.;
+const PITCH: f32 = 9.;
+const COLUMNS: usize = 128;
+
+struct GridView {
+    n: usize,
+    t: f32,
+}
+
+impl Render for GridView {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let (n, t) = (self.n, self.t);
+        div().size_full().child(
+            canvas(
+                |_, _, _| (),
+                move |_, (), window, _| {
+                    for i in 0..n {
+                        let jitter = (i as f32 * 0.37 + t).sin();
+                        let origin = point(
+                            px((i % COLUMNS) as f32 * PITCH + jitter),
+                            px((i / COLUMNS) as f32 * PITCH + jitter),
+                        );
+                        let bounds = Bounds::new(origin, size(px(QUAD), px(QUAD)));
+                        let color = hsla((i % 360) as f32 / 360., 0.7, 0.5, 1.);
+                        window.paint_quad(fill(bounds, color));
+                    }
+                },
+            )
+            .size_full(),
+        )
+    }
+}
+
+#[gpui::bench(inputs = vec![2_000usize], input_name = "n", group = "{{bench}}", fps = 250)]
+fn grid(n: &usize, cx: &mut BenchAppContext) {
+    let n = *n;
+    let spec = ScenarioSpec::new("{{bench}}", n.to_string());
+    bench_view(
+        cx,
+        &spec,
+        |_clock, _window, _cx| GridView { n, t: 0. },
+        |view, _frame, _window, _cx| view.t += 0.05,
+        |view, v| {
+            let quads = v.stats.primitives["quads"];
+            if quads < view.n as u64 {
+                return Err(format!("only {quads} quads for {} entities", view.n));
+            }
+            Ok(())
+        },
+    );
+}
+
+gpui::bench_group! {
+    name = benches;
+    config = gpui::private::criterion::Criterion::default().sample_size(10).without_plots();
+    targets = grid
+}
+gpui::bench_main!(benches);
