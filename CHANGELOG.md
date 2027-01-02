@@ -4,8 +4,9 @@ All notable changes are documented here. Format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
-### Fixed
+### Added
 
+- `gpui-benchkit init` adds the kit to an app: dev-dependencies, a `[[bench]]` table, a sample bench and a PR workflow. `--dry-run` prints the changes and writes nothing.
 - The overlay shows process resident memory on Windows using the current working set.
 - On Windows, `report` now records the computer model, GPU names and driver versions using PowerShell.
 

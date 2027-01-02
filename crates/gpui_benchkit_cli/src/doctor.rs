@@ -755,13 +755,20 @@ pub fn linux_findings(
     findings
 }
 
-fn run_cargo_raw(args: &[&str], manifest: Option<&PathBuf>) -> Result<String, (String, String)> {
+pub(crate) fn run_cargo_raw(
+    args: &[&str],
+    manifest: Option<&PathBuf>,
+    cwd: Option<&Path>,
+) -> Result<String, (String, String)> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let mut cmd = Command::new(&cargo);
     // Parsed output must be plain text even when the caller forces color (common in CI).
     cmd.env("CARGO_TERM_COLOR", "never").args(args);
     if let Some(m) = manifest {
         cmd.arg("--manifest-path").arg(m);
+    }
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
     }
     let out = cmd.output().map_err(|e| {
         (
@@ -781,7 +788,7 @@ fn run_cargo_raw(args: &[&str], manifest: Option<&PathBuf>) -> Result<String, (S
 }
 
 fn run_cargo(args: &[&str], manifest: Option<&PathBuf>) -> Result<String, String> {
-    run_cargo_raw(args, manifest).map_err(|(message, _)| message)
+    run_cargo_raw(args, manifest, None).map_err(|(message, _)| message)
 }
 
 fn host_triple() -> Result<String, String> {
@@ -873,6 +880,7 @@ pub fn run(opts: &Options) -> Result<i32, String> {
                 "tree", "-p", pkg, "-e", edge_kinds, "-i", krate, "--target", &host,
             ],
             manifest,
+            None,
         )
         .map_err(|(message, stderr)| {
             if classify_tree_failure(&stderr) {
