@@ -44,10 +44,10 @@ impl Render for GridView {
     }
 }
 
-#[gpui::bench(inputs = vec![2_000usize], input_name = "n", group = "{{bench}}", fps = 250)]
+#[gpui::bench(inputs = vec![2_000usize], input_name = "n", group = "App", fps = 250)]
 fn grid(n: &usize, cx: &mut BenchAppContext) {
     let n = *n;
-    let spec = ScenarioSpec::new("{{bench}}", n.to_string());
+    let spec = ScenarioSpec::new("App", n.to_string());
     bench_view(
         cx,
         &spec,

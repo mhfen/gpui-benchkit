@@ -3,8 +3,9 @@
 const BENCH: &str = include_str!("../../templates/bench.rs.tmpl");
 const WORKFLOW: &str = include_str!("../../templates/bench.yml.tmpl");
 
-pub fn render_bench(name: &str) -> String {
-    BENCH.replace("{{bench}}", name)
+/// The template has no per-bench placeholder; `_name` is kept for a stable signature.
+pub fn render_bench(_name: &str) -> String {
+    BENCH.to_string()
 }
 
 pub fn render_workflow(package: &str, bench: &str, bench_path: &str, version: &str) -> String {
@@ -21,9 +22,11 @@ mod tests {
 
     #[test]
     fn render_bench_substitutes() {
-        let out = render_bench("App");
+        let out = render_bench("frame");
         assert!(out.contains("group = \"App\""));
         assert!(out.contains("ScenarioSpec::new(\"App\""));
+        assert!(!out.contains("group = \"frame\""));
+        assert!(!out.contains("ScenarioSpec::new(\"frame\""));
         assert!(!out.contains("{{"));
     }
 
