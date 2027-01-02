@@ -92,6 +92,7 @@ fn snapshot(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
         for entry in fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
             if path.is_dir() {
+                out.insert(path.strip_prefix(root).unwrap().to_path_buf(), Vec::new());
                 walk(&path, root, out);
             } else {
                 out.insert(
@@ -179,7 +180,32 @@ fn git_pinned_abbreviated_rev_with_existing_patch() {
     );
 
     let manifest = fs::read_to_string(app.join("Cargo.toml")).unwrap();
-    assert!(manifest.contains("rev = \"dae5f99\""), "{manifest}");
+    let section = |name: &str| -> String {
+        manifest
+            .split("\n[")
+            .find(|s| s.trim_start_matches('[').starts_with(&format!("{name}]")))
+            .unwrap_or_else(|| panic!("no [{name}] in {manifest}"))
+            .to_string()
+    };
+    let url = "git = \"https://github.com/zed-industries/gpui\"";
+    let dev = section("dev-dependencies");
+    let patch = section("patch.crates-io");
+    for (what, body) in [("dev-dependencies", &dev), ("patch.crates-io", &patch)] {
+        for krate in ["gpui", "gpui_platform"] {
+            let line = body
+                .lines()
+                .find(|l| l.starts_with(&format!("{krate} =")))
+                .unwrap_or_else(|| panic!("no {krate} in [{what}]:\n{body}"));
+            assert!(
+                line.contains(url) && line.contains("rev = \"dae5f99\""),
+                "[{what}] {line}"
+            );
+        }
+    }
+    let has_sha = manifest
+        .split(|c: char| !c.is_ascii_hexdigit())
+        .any(|w| w.len() == 40);
+    assert!(!has_sha, "resolved SHA leaked into manifest:\n{manifest}");
     assert_eq!(
         manifest.matches("[patch.crates-io]").count(),
         1,
@@ -248,7 +274,7 @@ fn init_respects_manifest_path() {
         text(&out.stderr)
     );
     assert!(root.join("crates/app/benches/frame.rs").is_file());
-    assert!(root.join(".github/workflows").is_dir());
+    assert!(root.join(".github/workflows/bench.yml").is_file());
     assert!(!tmp.0.join(".github").exists());
 }
 
